@@ -184,7 +184,7 @@ Windows 需要一些额外步骤（PATH 设置、执行策略等）。我们为 
 
 **📖 [Windows 安装指南](./docs/zh/windows-installation.md)** — 从零到跑通第一份 PPT，10 分钟搞定。
 
-简要流程：从 [python.org](https://www.python.org/downloads/) 下载 Python → **安装时勾选 "Add to PATH"** → 完成，依赖安装见第 3 步。
+简要流程：从 [python.org](https://www.python.org/downloads/) 下载标准 **64-bit（x64）** 版 Python 3.10–3.14（Windows 11 on ARM 设备也请选 x64 或按上方指南建独立 x64 虚拟环境）→ **安装时勾选 "Add to PATH"** → 完成，依赖安装见第 3 步。
 </details>
 
 <details>
@@ -263,7 +263,7 @@ uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requireme
 
 **方式三：下载 ZIP**（无需 Git）
 
-[下载 ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip)，解压后执行 `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt`。ZIP 目录无 Git 历史，无法自动 pull；更新时重新下载最新 ZIP，把旧的 `.env`、`projects/` 以及 `skills/ppt-master/templates/local/`（如存在）复制到新目录中的相同位置，再重跑 uv 命令。如果完整仓库下载体积太大，可以从 [Releases](https://github.com/XREAL1TY/ppt-master/releases) 下载纯技能包 `ppt-master-skill-*.zip`（约 23 MB，功能完整）。
+[下载 ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip)，解压后执行 `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt`。ZIP 目录无 Git 历史，无法自动 pull；更新时重新下载最新 ZIP，把旧的 `.env`、`projects/` 以及 `skills/ppt-master/templates/local/`（如存在）复制到新目录中的相同位置，再重跑 uv 命令。如果完整仓库下载体积太大，可以从 [Releases](https://github.com/XREAL1TY/ppt-master/releases) 下载纯技能包 `ppt-master-skill-*.zip`（约 23 MB，仅含完整技能文件）。若要手动装入 Agent 的 `skills/` 目录，请复制解压后内层的 `ppt-master/skills/ppt-master/` 文件夹（不要放最外层解压目录），详见[快速入门](./docs/zh/getting-started.md#手动单目录-skill-安装)。
 
 > **方式四 — Claude Code 插件**：`/plugin marketplace add XREAL1TY/ppt-master` 然后 `/plugin install ppt-master@ppt-master`。从插件安装路径创建 venv（将 `*` 替换为已安装的版本号）：`cd ~/.claude/plugins/cache/ppt-master/ppt-master/*/skills/ppt-master && uv venv .venv && uv pip install -r requirements.txt`。插件更新后 `.venv` 会丢失，需重跑。
 

@@ -184,7 +184,7 @@ Windows requires a few extra steps (PATH setup, execution policy, etc.). We wrot
 
 **📖 [Windows Installation Guide](./docs/windows-installation.md)** — from zero to a working presentation in 10 minutes.
 
-Quick version: download Python from [python.org](https://www.python.org/downloads/) → **check "Add to PATH"** during install → done; dependencies are installed in Step 3.
+Quick version: download standard 64-bit (x64) Python 3.10–3.14 from [python.org](https://www.python.org/downloads/) (on Windows 11 on ARM, still use x64 or a dedicated x64 venv — see the guide above) → **check "Add to PATH"** during install → done; dependencies are installed in Step 3.
 </details>
 
 <details>
@@ -263,7 +263,7 @@ To update later: `skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/
 
 **Option 3: Download ZIP** (no Git required)
 
-[Download ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip), unzip, then `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt`. ZIP folders cannot `git pull`; to update, download the latest ZIP, carry your `.env`, `projects/`, and `skills/ppt-master/templates/local/` (if present) over to the new folder, and re-run the uv commands. If the full download is too large, grab the skill-only package `ppt-master-skill-*.zip` (~23 MB, fully functional) from the [Releases](https://github.com/XREAL1TY/ppt-master/releases) page instead.
+[Download ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip), unzip, then `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt`. ZIP folders cannot `git pull`; to update, download the latest ZIP, carry your `.env`, `projects/`, and `skills/ppt-master/templates/local/` (if present) over to the new folder, and re-run the uv commands. If the full download is too large, grab the skill-only package `ppt-master-skill-*.zip` (~23 MB, fully functional skill files only) from the [Releases](https://github.com/XREAL1TY/ppt-master/releases) page instead. For a manual single-directory install into an agent's `skills/` folder, copy the inner `ppt-master/skills/ppt-master/` directory (not the outer archive root) — see [Getting Started](./docs/getting-started.md#manual-single-directory-skill-install).
 
 > **Option 4 — Claude Code plugin**: `/plugin marketplace add XREAL1TY/ppt-master` then `/plugin install ppt-master@ppt-master`. Create the venv from the plugin install path (replace `*` with the installed version): `cd ~/.claude/plugins/cache/ppt-master/ppt-master/*/skills/ppt-master && uv venv .venv && uv pip install -r requirements.txt`. After plugin update, `.venv` is lost — re-run.
 
