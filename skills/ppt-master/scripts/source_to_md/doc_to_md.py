@@ -962,6 +962,21 @@ def _clean_mammoth_markdown(markdown: str) -> str:
 # DOCX → Markdown (mammoth)
 # ─────────────────────────────────────────────────────────────
 
+def _encode_hyperlink_target(hyperlink):
+    """Percent-encode parentheses in a hyperlink target before Mammoth renders it.
+
+    CommonMark only accepts balanced parentheses inside a link destination, so a
+    URL holding a lone parenthesis closes the link early and the rest of the URL
+    leaks into the prose. Encoding mirrors the escaping the DOCX table and the
+    HTML/EPUB paths already apply, and the percent form decodes back to the
+    original URL.
+    """
+    href = hyperlink.href
+    if not href or ("(" not in href and ")" not in href):
+        return hyperlink
+    return hyperlink.copy(href=href.replace("(", "%28").replace(")", "%29"))
+
+
 def _convert_docx(
     input_file: Path, out_file: Path, warnings: list[str] | None = None,
 ) -> str:
@@ -1052,13 +1067,19 @@ def _convert_docx(
             mammoth.documents.Text, lambda text: text.copy(value=protected[id(text)]),
         )(paragraph)
 
+    def transform_document(document):
+        document = mammoth.transforms.paragraph(protect_paragraph_text)(document)
+        return mammoth.transforms.element_of_type(
+            mammoth.documents.Hyperlink, _encode_hyperlink_target,
+        )(document)
+
     try:
         with mammoth_source.open("rb") as f:
             result = mammoth.convert_to_markdown(
                 f,
                 convert_image=mammoth.images.img_element(_save_image),
                 style_map=DOCX_STYLE_MAP,
-                transform_document=mammoth.transforms.paragraph(protect_paragraph_text),
+                transform_document=transform_document,
             )
     finally:
         if chart_file is not None:
