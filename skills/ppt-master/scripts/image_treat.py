@@ -2,22 +2,27 @@
 """
 PPT Master - Image Treatment
 
-Create a non-destructive PNG derivative from one project-local bitmap while
-preserving its display dimensions, alpha mask, and any matching web provenance.
+Create a non-destructive PNG or opaque JPEG derivative from one project-local
+bitmap, preserving the visible region's alpha mask and matching web provenance.
 
 Usage:
     python3 scripts/image_treat.py <project_path> <source> --output <filename.png> [options]
 
 Examples:
+    python3 scripts/image_treat.py projects/demo hero.jpg --output banner.png \
+        --crop-aspect 920x228 --focal 0.5,0.25 --fit 920x228
     python3 scripts/image_treat.py projects/demo hero.jpg --output hero_soft.png --blur 12
     python3 scripts/image_treat.py projects/demo hero.jpg --output hero_duotone.png \
         --contrast 1.1 --duotone "#14213D" "#FCA311"
 
 Dependencies:
-    Pillow; project image-search dependencies when copying web provenance
+    Pillow, plus project image-search dependencies when copying web provenance
 
-Treatments run in this fixed order: brightness, contrast, tone treatment
-(desaturate / grayscale / duotone), Gaussian blur, then --fit downscaling.
+After EXIF orientation, treatments run in this fixed order: focal aspect crop,
+brightness, contrast, tone treatment (desaturate / grayscale / duotone),
+Gaussian blur, then --fit downscaling. The crop takes the largest matching
+rectangle to the nearest pixel, without resampling or enlarging the image.
+The fit box limits the resulting pixel dimensions after crop rounding.
 """
 
 from __future__ import annotations
@@ -27,9 +32,13 @@ import copy
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from io import BytesIO
+from operator import mul
 from pathlib import Path
 from typing import Optional
 
@@ -112,6 +121,34 @@ def _fit_box(value: str) -> tuple[int, int]:
     return width, height
 
 
+def _crop_aspect(value: str) -> Fraction:
+    text = value.strip().lower()
+    if _FIT_RE.fullmatch(text):
+        parts = text.split("x")
+    elif re.fullmatch(r"[\d.]+\s*:\s*[\d.]+", text):
+        parts = text.split(":")
+    else:
+        raise argparse.ArgumentTypeError("expected W:H or WxH, e.g. 1.5:1 or 920x228")
+    try:
+        width, height = (Fraction(Decimal(part.strip())) for part in parts)
+    except (InvalidOperation, ValueError, OverflowError) as exc:
+        raise argparse.ArgumentTypeError(
+            f"Invalid aspect ratio '{value}'. Expected W:H or WxH with positive numbers."
+        ) from exc
+    if width <= 0 or height <= 0:
+        raise argparse.ArgumentTypeError(
+            f"Invalid aspect ratio '{value}'. Both sides must be positive."
+        )
+    return width / height
+
+
+def _focal(value: str) -> tuple[float, float]:
+    parts = value.split(",")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError("expected FX,FY, e.g. 0.5,0.5")
+    return _unit_float(parts[0]), _unit_float(parts[1])
+
+
 def _hex_color(value: str) -> str:
     match = _HEX_COLOR_RE.fullmatch(value)
     if match is None:
@@ -122,8 +159,8 @@ def _hex_color(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Create a project-local PNG derivative. Processing order: brightness -> "
-            "contrast -> desaturate/grayscale/duotone -> blur."
+            "Create a project-local PNG or opaque JPEG derivative. Processing order:\n"
+            "focal crop -> brightness -> contrast -> desaturate/grayscale/duotone -> blur -> fit."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -135,7 +172,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         required=True,
-        help="New bare .png filename under <project_path>/images (or .jpg for an opaque photographic derivative such as a --fit downscale); existing files are never replaced.",
+        help=(
+            "New bare .png filename under <project_path>/images (or .jpg for an "
+            "opaque photograph). Existing files are never replaced."
+        ),
+    )
+    parser.add_argument(
+        "--crop-aspect",
+        type=_crop_aspect,
+        metavar="SPEC",
+        help=(
+            "Crop the largest rectangle at W:H or WxH (16:9, 1.5:1, 920x228), "
+            "rounded to whole pixels without resizing. Use --fit to downscale."
+        ),
+    )
+    parser.add_argument(
+        "--focal",
+        type=_focal,
+        metavar="FX,FY",
+        help=(
+            "Anchor --crop-aspect from left to right and top to bottom "
+            "(each 0..1, default 0.5,0.5). Requires --crop-aspect."
+        ),
     )
     parser.add_argument(
         "--brightness",
@@ -176,9 +234,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="WxH",
         help=(
-            "Downscale so the image fits inside WIDTHxHEIGHT pixels, preserving "
-            "aspect ratio and alpha; never upscales. Use it to bring an "
-            "oversized generated image down to its planned on-slide size."
+            "Downscale the resulting image to fit inside WIDTHxHEIGHT pixels, "
+            "preserving aspect ratio and alpha. These are maximum dimensions. "
+            "Never upscales."
         ),
     )
     return parser
@@ -252,6 +310,13 @@ def _resolve_paths(project_value: str, source_name: str, output_name: str) -> tu
 
 def _treatment_plan(args: argparse.Namespace) -> list[dict]:
     plan: list[dict] = []
+    if args.crop_aspect is not None:
+        ratio = args.crop_aspect
+        plan.append({
+            "operation": "crop_aspect",
+            "aspect": f"{ratio.numerator}:{ratio.denominator}",
+            "focal": args.focal,
+        })
     if args.brightness is not None and args.brightness != 1:
         plan.append({"operation": "brightness", "factor": args.brightness})
     if args.contrast is not None and args.contrast != 1:
@@ -278,6 +343,19 @@ def _treatment_plan(args: argparse.Namespace) -> list[dict]:
             "--brightness 1, --desaturate 0, or --blur 0 do not change the image"
         )
     return plan
+
+
+def _crop_box(
+    width: int, height: int, aspect: Fraction, focal: tuple[float, float],
+) -> tuple[int, int, int, int]:
+    """Keep the limiting edge and anchor the remaining span to whole pixels."""
+    if width > height * aspect:
+        crop_width = max(1, round(height * aspect))
+        left = round((width - crop_width) * focal[0])
+        return left, 0, left + crop_width, height
+    crop_height = max(1, round(width / aspect))
+    top = round((height - crop_height) * focal[1])
+    return 0, top, width, top + crop_height
 
 
 def _validate_blur_radius(radius: Optional[float], width: int, height: int) -> None:
@@ -321,7 +399,9 @@ def _convert_duotone_source_to_srgb(image: Image.Image) -> tuple[Image.Image, by
     return converted, output_icc
 
 
-def _has_alpha(image: Image.Image) -> bool:
+def _has_alpha(image: Image.Image, *, keep_opaque: bool = False) -> bool:
+    if keep_opaque:
+        return "A" in image.getbands() or "transparency" in image.info
     if "A" in image.getbands():
         with image.getchannel("A") as alpha:
             return alpha.getextrema()[0] < 255
@@ -329,6 +409,32 @@ def _has_alpha(image: Image.Image) -> bool:
         with image.convert("RGBA") as rgba:
             return rgba.getextrema()[3][0] < 255
     return False
+
+
+def _adjust_contrast(rgb: Image.Image, alpha: Image.Image | None, factor: float) -> Image.Image:
+    """Use the visible luminance mean as the contrast pivot."""
+    if alpha is None:
+        return ImageEnhance.Contrast(rgb).enhance(factor)
+    weights = alpha.tobytes()
+    coverage = sum(weights)
+    if not coverage:
+        return rgb
+    with ImageOps.grayscale(rgb) as luminance:
+        mean = sum(map(mul, luminance.tobytes(), weights)) / coverage
+    with Image.new("RGB", rgb.size, (int(mean + 0.5),) * 3) as pivot:
+        return Image.blend(pivot, rgb, factor)
+
+
+def _blur_visible(rgb: Image.Image, alpha: Image.Image | None, radius: float) -> Image.Image:
+    """Blur premultiplied color and coverage together, then restore straight RGB."""
+    blur = ImageFilter.GaussianBlur(radius=radius)
+    if alpha is None:
+        return rgb.filter(blur)
+    with rgb.convert("RGBA") as rgba:
+        rgba.putalpha(alpha)
+        with rgba.convert("RGBa") as premultiplied, premultiplied.filter(blur) as blurred:
+            with blurred.convert("RGBA") as normalized:
+                return normalized.convert("RGB")
 
 
 def _apply_treatments(
@@ -350,13 +456,29 @@ def _apply_treatments(
             oriented = ImageOps.exif_transpose(source)
             try:
                 oriented.load()
+                if args.crop_aspect is not None:
+                    cropped = oriented.crop(_crop_box(*oriented.size, args.crop_aspect, args.focal))
+                    oriented.close()
+                    oriented = cropped
                 normalized = normalize_grayscale_depth(oriented, source_format=source.format)
                 if normalized is not oriented:
                     oriented.close()
                     oriented = normalized
                 width, height = oriented.size
                 _validate_blur_radius(args.blur, width, height)
-                has_alpha = _has_alpha(oriented)
+                if (
+                    args.fit is not None and width <= args.fit[0] and height <= args.fit[1]
+                    and source.format == "JPEG" and getattr(args, "output_format", "PNG") == "JPEG"
+                    and source.getexif().get(274, 1) == 1 and len(_treatment_plan(args)) == 1
+                ):
+                    shutil.copyfile(source_path, temporary_path)
+                    return width, height
+                # A focal crop may exclude every transparent pixel. Preserve the
+                # channel in PNG while allowing an entirely opaque JPEG crop.
+                has_alpha = _has_alpha(
+                    oriented,
+                    keep_opaque=args.crop_aspect is not None and args.output_format == "PNG",
+                )
                 rgba = oriented.convert("RGBA") if has_alpha else None
                 alpha = rgba.getchannel("A") if rgba is not None else None
                 if args.duotone is not None:
@@ -369,7 +491,7 @@ def _apply_treatments(
                 if args.brightness is not None and args.brightness != 1:
                     rgb = ImageEnhance.Brightness(rgb).enhance(args.brightness)
                 if args.contrast is not None and args.contrast != 1:
-                    rgb = ImageEnhance.Contrast(rgb).enhance(args.contrast)
+                    rgb = _adjust_contrast(rgb, alpha, args.contrast)
                 if args.desaturate is not None and args.desaturate > 0:
                     rgb = ImageEnhance.Color(rgb).enhance(1 - args.desaturate)
                 elif args.grayscale:
@@ -381,7 +503,7 @@ def _apply_treatments(
                         white=args.duotone[1],
                     )
                 if args.blur is not None and args.blur > 0:
-                    rgb = rgb.filter(ImageFilter.GaussianBlur(radius=args.blur))
+                    rgb = _blur_visible(rgb, alpha, args.blur)
 
                 result = rgb.convert("RGBA") if alpha is not None else rgb
                 if alpha is not None:
@@ -561,6 +683,10 @@ def _write_derivative(
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.focal is not None and args.crop_aspect is None:
+        parser.error("--focal requires --crop-aspect")
+    if args.focal is None:
+        args.focal = (0.5, 0.5)
     try:
         images_path, source_path, output_path = _resolve_paths(
             args.project_path,

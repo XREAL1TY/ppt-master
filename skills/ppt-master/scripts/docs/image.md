@@ -47,9 +47,9 @@ python3 scripts/image_gen.py "Concept car" -o projects/demo/images
 python3 scripts/image_gen.py --list-backends
 ```
 
-Backends are grouped into Core / Extended / Experimental tiers. Run `python3 scripts/image_gen.py --list-backends` for the current list.
+Backends are grouped into Core / Extended / Experimental tiers. Run `python3 scripts/image_gen.py --list-backends` for the current list. Both `--backend` and `IMAGE_BACKEND` accept names and aliases case-insensitively.
 
-`--aspect_ratio` and manifest `aspect_ratio` accept any positive `W:H`, decimals included (`1.85:1`); only a malformed value fails before any request. A ratio never fails a request: each backend outputs the nearest size its model allows and prints `Ratio: requested … -> output …` when the output differs by more than 1%; the manifest keeps the requested ratio and downstream placement crops to it. Backends whose models take free width and height (OpenAI GPT Image 2/2.5, MiniMax, Qwen, Volcengine, Zhipu, Tencent) keep their listed size for a listed ratio and fit any other ratio or tier to the model's official limits (`fit_size` in `backend_common.py`), at the tier's 1:1 pixel budget, clamping a ratio beyond the model's maximum. Backends with a fixed ratio set (Gemini, OpenRouter, fal, BFL, Ideogram, Replicate, Stability, ModelScope, SiliconFlow) send their nearest listed ratio. The default Gemini model, `gemini-nano-banana-2.1`, takes `1:1 1:4 1:8 2:3 3:2 3:4 4:1 4:3 4:5 5:4 8:1 9:16 16:9 21:9` (including extreme ratios, no `3:1`) at `1K/2K/4K`, but not `512px`. `gemini-3.1-flash-image` retains the same ratios and also supports `512px`; `gemini-2.5-flash-image` takes only `1:1 2:3 3:2 3:4 4:3 4:5 5:4 9:16 16:9 21:9` at `1K`.
+`--aspect_ratio` and manifest `aspect_ratio` accept any positive `W:H`, decimals included (`1.85:1`); only a malformed value fails before any request. A ratio never fails a request: each backend outputs the nearest size its model allows and prints `Ratio: requested … -> output …` when the output differs by more than 1%; the manifest keeps the requested ratio and downstream placement crops to it. Backends whose models take free width and height (OpenAI GPT Image 2/2.5, MiniMax, Qwen Image 2.0 Pro, Volcengine, Zhipu, Tencent) keep their listed size for a listed ratio and fit any other ratio or tier to the model's official limits (`fit_size` in `backend_common.py`), at the tier's 1:1 pixel budget, clamping a ratio beyond the model's maximum. Backends with a fixed ratio set (Gemini, OpenRouter, fal, BFL, Ideogram, Replicate, Stability, ModelScope, SiliconFlow) send their nearest listed ratio. The default Gemini model, `gemini-nano-banana-3` (like `gemini-nano-banana-2.1`), takes `1:1 1:4 1:8 2:3 3:2 3:4 4:1 4:3 4:5 5:4 8:1 9:16 16:9 21:9` (including extreme ratios, no `3:1`) at `1K/2K/4K`, but not `512px`. `gemini-3.1-flash-image` retains the same ratios and also supports `512px`; `gemini-2.5-flash-image` takes only `1:1 2:3 3:2 3:4 4:3 4:5 5:4 9:16 16:9 21:9` at `1K`.
 
 Backend selection:
 
@@ -71,7 +71,7 @@ Configuration sources:
    - Clone repo root
    - `~/.ppt-master/.env`
 
-The active backend must always be selected explicitly via `IMAGE_BACKEND`.
+Select a backend explicitly with `IMAGE_BACKEND` or override it with `--backend`.
 
 Example `.env`:
 
@@ -120,6 +120,12 @@ OpenAI backend notes:
 - OpenAI shut down `gpt-image-1` on 2026-10-23 and DALL·E 2/3 on 2026-05-12, and removes `gpt-image-1-mini`, `gpt-image-1.5` (including `gpt-image-1.5-2025-12-16`) and `chatgpt-image-latest` on 2026-12-01, naming the two 2.5 models as replacements. The backend keeps their size and option handling for OpenAI-compatible providers that still serve them; see [deprecations](https://developers.openai.com/api/docs/deprecations).
 - If `OPENAI_OUTPUT_FORMAT=jpeg` or `webp`, a filename without an extension is saved as `.jpg` or `.webp` instead of `.png`; an extension on the filename (every manifest item) still decides the saved format.
 - OpenAI-compatible providers that reject OpenAI-specific fields can use `OPENAI_RESPONSE_FORMAT=omit`, `OPENAI_QUALITY=omit`, and `OPENAI_SIZE_PRESET=<preset>`. Valid response formats are `auto`, `b64_json`, `url`, and `omit`; valid size presets are `auto`, `legacy`, `gpt-image`, `gpt-image-2`, and `dall-e-2`.
+- Generation and edit responses print `Request ID` (from `x-request-id`) and token `Usage` (`text_in`/`image_in` from `input_tokens_details`, falling back to aggregate `in` when neither detail is present, plus `out` from `output_tokens`, and `total` from `total_tokens` when no input count is reported), and HTTP, invalid-JSON, and empty-data errors include `[request_id=...]` when the header is returned. Compatible endpoints that omit these fields still save images normally.
+
+Gemini backend notes:
+- `gemini-nano-banana-3` is the default Gemini model. Requests pin `api_version="v1beta"` so routing stays consistent across `google-genai` 2.x and 3.x (and `/v1beta`-only proxies), and send `thinking_level="MINIMAL"` for `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, and `gemini-3.1-flash-image`.
+- `GEMINI_BACKGROUND` (`auto` / `opaque` / `transparent`, overridden by `--background` or per-item `"background"`) is supported on `gemini-nano-banana-3` and requires Python 3.11+ and `google-genai>=3.8.0` (plain generation without `background` still runs on older Python 3.10-compatible `google-genai` releases). In single-image mode, explicit `opaque` and `transparent` require Pillow to verify the returned image alpha before saving, and any `.webp` output requires Pillow with WebP support; `--manifest` mode always requires Pillow to validate both new outputs and existing `Generated` files. Single-image calls without a recognized output extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`) default to `.png`; when a recognized output extension is supplied, `transparent` accepts only `.png` or `.webp`. Inherited `GEMINI_BACKGROUND=auto` is ignored on older Gemini models.
+- Streaming skips `thought` parts, fails immediately without retries when a chunk reports an active `prompt_feedback.block_reason` (ignoring empty, `NONE`, `BLOCKED_REASON_UNSPECIFIED`, and `BLOCK_REASON_UNSPECIFIED` placeholders) or a policy/safety/recitation candidate `finish_reason` (`SAFETY`, `IMAGE_SAFETY`, `PROHIBITED_CONTENT`, `IMAGE_PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `RECITATION`, `IMAGE_RECITATION`, `MODEL_ARMOR`, or `JAILBREAK`) or when multiple final images are returned in one single-image call, and keeps empty, text-only (`finish_reason=STOP`), and `NO_IMAGE` outcomes retryable.
 
 Example `.env` for Agnes AI through the OpenAI-compatible backend:
 
@@ -136,8 +142,6 @@ OPENAI_QUALITY=omit
 Use provider-specific keys only (e.g. `GEMINI_API_KEY`, `OPENAI_API_KEY`). See `.env.example` in clone mode or `${SKILL_DIR}/.env.example` in skill-install mode for the full list per backend.
 
 `IMAGE_API_KEY`, `IMAGE_MODEL`, and `IMAGE_BASE_URL` are intentionally unsupported.
-
-If you keep multiple providers in one `.env` or environment, `IMAGE_BACKEND` must explicitly select the active provider.
 
 Recommendation:
 - Default to the Core tier for routine PPT work
@@ -163,6 +167,58 @@ Volcengine serves Seedream through two gateways whose keys are not interchangeab
 | LAS | `LAS_API_KEY` | `https://operator.las.cn-beijing.volces.com/api/v1` | `doubao-seedream-4-5-251128` |
 
 Without `VOLCENGINE_BASE_URL`, the backend uses LAS only when `LAS_API_KEY` is the sole key set, and Ark otherwise; it sends the key that matches the chosen gateway first, with `VOLCENGINE_API_KEY` as the shared fallback. `VOLCENGINE_MODEL` accepts Seedream 5.0 pro, 5.0 flash (`doubao-seedream-5-0-flash-260915`), and 4.5. Seedream 5.0 pro / flash allow 921,600–4,624,220 total pixels, so a `4K` request outputs the largest legal size near 2K. Ark is retiring Seedream 4.5 ([deprecation notice](https://docs.volcengine.com/docs/ark/model-deprecation-notice)).
+
+### Alibaba Cloud Model Studio / DashScope
+
+Select `qwen` or any of its aliases (`alibaba`, `dashscope`, `bailian`). This example uses a Beijing key.
+
+```env
+IMAGE_BACKEND=qwen
+QWEN_REGION=cn
+QWEN_MODEL=qwen-image-3.0
+QWEN_API_KEY=your-beijing-key
+```
+
+`QWEN_API_KEY` takes precedence over `DASHSCOPE_API_KEY`. Use a key issued for the selected region and workspace. The image backend sends requests to one endpoint and never probes another region. On a 401, check the reported host and region against the key and any URL override.
+
+| `QWEN_REGION` ID | Aliases | Shared host |
+|---|---|---|
+| `cn-beijing` | `cn`, `beijing` | `dashscope.aliyuncs.com` |
+| `ap-southeast-1` (default) | `sg`, `intl`, `singapore` | `dashscope-intl.aliyuncs.com` |
+| `us-east-1` | `us`, `virginia` | `dashscope-us.aliyuncs.com` |
+| `cn-hongkong` | `hk`, `hongkong` | `cn-hongkong.dashscope.aliyuncs.com` |
+| `eu-central-1` | `de`, `frankfurt` | Dedicated endpoint only |
+| `ap-northeast-1` | `jp`, `tokyo` | Dedicated endpoint only |
+
+The backend checks these settings in order.
+
+1. `QWEN_BASE_URL` overrides both region and workspace. Supply a base URL, a URL ending in `/api/v1`, or a full generation endpoint.
+2. Set **both** `QWEN_REGION` and `QWEN_WORKSPACE_ID` for `https://{WorkspaceId}.{RegionId}.maas.aliyuncs.com`. The workspace ID must be a single DNS label. Frankfurt and Tokyo require this pair or an explicit URL.
+3. A region alone selects its shared host. Without a region or URL, the backend uses `https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation` and warns if a workspace ID was supplied on its own. All hosts use the same synchronous generation path. These settings do not change the TTS endpoint.
+
+The manifest item's `model` overrides `--model`, then `QWEN_MODEL`, then the default `qwen-image-3.0`. Only the following IDs are accepted. Select one of them to migrate a retired model or an unsupported snapshot.
+
+| Models | Output pixel budget and aspect ratio | Single reference image |
+|---|---|---|
+| `qwen-image-3.0`, `qwen-image-3.0-pro`, `qwen-image-2.1-pro`, `qwen-image-2.1-turbo` | 512²–2048², up to 8:1. The 3.0 Pro `1K` tier is capped at 2,250,000 pixels to stay within its billing tier. | Up to 10 MB, each edge 1–8000 px, up to 10:1 |
+| `qwen-image-2.0-pro` | Original size presets and fallback, including 1536×1536 at `1K` square | Up to 10 MB. The backend uses the recommended 384–3072 px per edge. |
+| `wan2.7-image-pro`, `wan2.7-image` | 768²–2048², up to 8:1. Pro text-to-image allows up to 4096². | Up to 20 MB, each edge 240–8000 px, up to 8:1, no alpha channel |
+| `z-image-turbo` | 512²–2048², local ratio limit of 4:1 | Text-to-image only |
+
+Ratios in the table are long edge to short edge. For new models, the backend fits the tier's area to the model limits and rounds dimensions to multiples of 16. A `4K` edit on Wan Pro therefore uses at most 2048² pixels.
+
+```bash
+python3 scripts/image_gen.py "Move the chair beside the window" --backend bailian \
+  --model qwen-image-2.1-pro --ref room.png --aspect_ratio 16:9 -f edited.png
+```
+
+Use `--reference-image` (`--ref`) for one local file or `reference_image` for a filename beside the manifest. A row can reference an earlier result from a different model. The backend checks the actual format and sends a Base64 image data URI before the edit instruction. [Qwen](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference) and [Qwen 2.0 Pro](https://help.aliyun.com/zh/model-studio/qwen-image-edit-api) accept JPEG, PNG, BMP, TIFF, WebP and GIF. For [Wan 2.7](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference), use JPEG, PNG, BMP or WebP and flatten any alpha channel first. This backend does not expose `--background`.
+
+- `QWEN_WATERMARK` defaults to `false` on Qwen and Wan. Z-Image omits it.
+- `QWEN_PROMPT_EXTEND` defaults to `true` on Qwen and `false` on Z-Image. Enabling it for Z-Image can increase the cost. Wan omits it.
+- `QWEN_SEED` is optional and accepts integers from 0 through 2147483647.
+
+The backend saves the first image across all response choices, whether returned inline or as a temporary URL. Once a URL is available, only the download is retried, including on a download 429. A later manual rerun of a failed row makes a new generation request and may incur another charge.
 
 ### Animated GIF output (OpenAI only)
 
@@ -215,7 +271,7 @@ reports frame size, count, and duration. The API bytes are saved unchanged as
 
 ## `image_gen.py --manifest` runner and legacy manifest spellings
 
-Each item is written once in its filename's format, whatever the backend returns (a `.jpg` item as JPEG quality 90, a `.png` item as PNG, a `.gif` item verbatim as GIF). Validates the file behind every `Generated` row before skipping it, iterates retryable rows with bounded adaptive concurrency, and writes each status atomically; a missing or corrupt file returns to `Failed`, and persistent rate limits end the run as retryable `Failed`. Optional per-item fields support mixed static, transparent, edited, and animated manifests without leaving `--manifest`: `background` (`auto|opaque|transparent`, OpenAI GPT Image models; overrides `OPENAI_BACKGROUND`, and `transparent` requires `.png`/`.webp`/`.gif`), `reference_image` (bare filename inside the manifest directory; when it names another manifest item, the runner automatically schedules that producer in an earlier wave and cascades failure if the producer fails; cyclic or self references are rejected at load time), and `gif_frames` (`2–16`, OpenAI 2.6+, requires a `.gif` filename and cannot combine with `slice_grid`/`slice_names`) plus optional `gif_frame_ms` (positive integer). Unsupported per-item capabilities fail only those rows without stopping plain items. Options: `--concurrency` (default `IMAGE_CONCURRENCY` or 3; halves on rate limit, min 1 — in manifest mode a backend returns a rate limit at once instead of retrying it, so the runner's halving and Retry-After pause act on the first 429; other transient errors keep the backend's own retries), `--image_size`, `--output`/`-o`, `--backend`/`-b`, `--model`/`-m`, `--list-backends`. Interrupting is safe (completed items stay `Generated`); the Markdown sidecar re-renders on completion, or run `--render-md` after an interruption. Configuration: process environment first, then the first `.env` in cwd, the skill directory, the clone root, `~/.ppt-master/.env` — `IMAGE_BACKEND` (required; `--list-backends` shows the set and support tiers), `IMAGE_CONCURRENCY`, provider-specific `{PROVIDER}_API_KEY` / `_BASE_URL` / `_MODEL` (never `IMAGE_API_KEY` / `IMAGE_MODEL` / `IMAGE_BASE_URL`), and for OpenAI-compatible platforms `OPENAI_SIZE_PRESET` (`auto|legacy|gpt-image|gpt-image-2|dall-e-2`), `OPENAI_RESPONSE_FORMAT` (`auto|b64_json|url|omit`), `OPENAI_QUALITY` (`auto|omit|low|medium|high|xhigh|max|standard|hd`; `xhigh/max` only for the 2.5 and 2.6 Sunburst/Flare models and their snapshots) under `IMAGE_BACKEND=openai`; see `.env.example`. The single-image form `image_gen.py "prompt" --filename …` (with optional `--background`, `--reference-image`, `--gif-frames`, `--gif-frame-ms`) remains for ad-hoc re-rolls.
+Each item is written once in its filename's format, whatever the backend returns (a `.jpg` item as JPEG quality 90, a `.png` item as PNG, a `.gif` item as GIF — verbatim when the backend returns GIF, transcoded otherwise). Requires Pillow to validate every newly written file and every existing `Generated` row before skipping it, iterates retryable rows with bounded adaptive concurrency, and writes each status atomically; a missing or corrupt file returns to `Failed`, and persistent rate limits end the run as retryable `Failed`. Optional per-item fields support mixed static, transparent, edited, and animated manifests without leaving `--manifest`: `background` (`auto|opaque|transparent`, OpenAI GPT Image models and Gemini `gemini-nano-banana-3`; overrides `OPENAI_BACKGROUND` / `GEMINI_BACKGROUND`; an explicit per-item `"background": "transparent"` accepts `.png`/`.webp`/`.gif` at manifest load and rejects `.jpg` before any row runs, while inherited `GEMINI_BACKGROUND=transparent` and Gemini's `.png`/`.webp`-only check run per row), `reference_image` (bare filename inside the manifest directory; when it names another manifest item, the runner automatically schedules that producer in an earlier wave and cascades failure if the producer fails; cyclic or self references are rejected at load time), and `gif_frames` (`2–16`, OpenAI 2.6+, requires a `.gif` filename and cannot combine with `slice_grid`/`slice_names`) plus optional `gif_frame_ms` (positive integer). After manifest validation passes, unsupported backend capabilities fail only those rows (and any queued downstream rows that reference them via `reference_image`) without stopping independent items. Options: `--concurrency` (default `IMAGE_CONCURRENCY` or 3; halves on rate limit, min 1 — in manifest mode a backend returns a rate limit at once instead of retrying it, so the runner's halving and Retry-After pause act on the first 429; other transient errors keep the backend's own retries), `--image_size`, `--output`/`-o`, `--backend`/`-b`, `--model`/`-m`, `--list-backends`. Interrupting is safe (completed items stay `Generated`); the Markdown sidecar re-renders on completion, or run `--render-md` after an interruption. Configuration: process environment first, then the first `.env` in cwd, the skill directory, the clone root, `~/.ppt-master/.env` — `IMAGE_BACKEND` (required; `--list-backends` shows the set and support tiers), `IMAGE_CONCURRENCY`, provider-specific `{PROVIDER}_API_KEY` / `_BASE_URL` / `_MODEL` (never `IMAGE_API_KEY` / `IMAGE_MODEL` / `IMAGE_BASE_URL`), `GEMINI_BACKGROUND` (`auto|opaque|transparent` on `gemini-nano-banana-3`, requires Python 3.11+ and `google-genai>=3.8.0`), and for OpenAI-compatible platforms `OPENAI_SIZE_PRESET` (`auto|legacy|gpt-image|gpt-image-2|dall-e-2`), `OPENAI_RESPONSE_FORMAT` (`auto|b64_json|url|omit`), `OPENAI_QUALITY` (`auto|omit|low|medium|high|xhigh|max|standard|hd`; `xhigh/max` only for the 2.5 and 2.6 Sunburst/Flare models and their snapshots) under `IMAGE_BACKEND=openai`; see `.env.example`. The single-image form `image_gen.py "prompt" --filename …` (with optional `--background`, `--reference-image`, `--gif-frames`, `--gif-frame-ms`) remains for ad-hoc re-rolls.
 
 **Compatibility**: legacy `type` values read as `background` → `hero_page` + no type, `hero` → `hero_page` + Primitive A, `portrait` → `local` + Primitive B, `typography` → `hero_page` + `embedded` + Primitive C; a missing `page_role` is `local`, a missing `text_policy` is `none` (one aggregate warning per manifest); an existing manifest lacking `deck_rendering` or an item lacking `type` replays its assembled `prompt` verbatim without reconstruction; a legacy `deck_style_anchor` or `deck_palette` never overrides `deck_rendering` / `color_scheme`; legacy `page_role: full_page` reads as `hero_page`.
 
@@ -235,19 +291,28 @@ high byte (`0..65535` → `0..255`), before RGB/RGBA conversion. This uses the
 encoded bit depth, never the image's observed brightness range. A PNG grayscale
 transparent sample is matched at full depth before reducing the color values.
 A sheet that already carries transparency (any pixel with alpha below 20, as
-an RGBA host or `OPENAI_BACKGROUND=transparent` / `"background": "transparent"`
+an RGBA host or `OPENAI_BACKGROUND=transparent` / `GEMINI_BACKGROUND=transparent` / `"background": "transparent"`
 output) is cut on its own alpha: `--trim` and `--alpha` use it, `--bg` is
 ignored, interior grid dividers that cross content snap within ±25% of one cell
 span into the nearest ≥2 px transparent (`alpha < 20`) gutter (row-first with
 column-first fallback, leaving clean sheets untouched), and `--strict-alpha`
-checks only for content reaching a cell edge without sampling hidden border RGB
-or emitting chroma-key rerun advice.
+with `--trim` checks only for content reaching a cell edge without sampling hidden border RGB
+or emitting chroma-key rerun advice. Under `--trim`, the final crop box is the
+union of the `alpha ≥ 20` content box and the bounding box of `alpha ≥ 6` after
+a zero-padded 3×3 morphological opening, retaining 3×3-supported faint glows or
+shadows (with original RGBA pixels preserved inside the crop) while discarding
+smaller specks; native-transparency detection (`alpha < 20`) and content checks
+for gutter snapping, empty cells, and `--strict-alpha` cell-edge isolation
+(`alpha ≥ 20`) are unchanged. On keyed sheets, lossy encoding or ringing can drift
+the ground off the exact key color; under `--strict-alpha`, when every finding is measured
+key noise or drift (each suggesting `--tolerance N`), the tool automatically retries once at
+the highest measured tolerance, while content reaching a cell edge still fails.
 
 ## `image_treat.py`
 
-Create a non-destructive PNG derivative from one bitmap already prepared under
-`<project_path>/images/`. Use this only when a slide needs a baked bitmap effect;
-crop, mask, rotation, mirror, opacity, shadow, scrim, outline, and overlap remain
+Create a non-destructive PNG or opaque JPEG derivative from one raster bitmap already prepared under
+`<project_path>/images/` (SVG inputs are unsupported; choose a PNG parent when downstream pixel treatment is planned). Use this only when a slide needs a deterministic pre-cropped focal aspect (`--crop-aspect` / `--focal`) or a baked bitmap effect;
+ordinary `<clipPath>` / `slice` cropping, mask, rotation, mirror, opacity, shadow, scrim, outline, and overlap remain
 native SVG/PPT treatments. This tool does not perform semantic background
 removal: use `slice_images.py --alpha --bg <key> --strict-alpha` for flat-color
 keys (a pure red/green/blue key also recovers soft alpha and removes spill from
@@ -271,6 +336,9 @@ registered subject/base layers.
 
 ```bash
 python3 scripts/image_treat.py projects/demo hero.jpg \
+  --output banner.png --crop-aspect 920x228 --focal 0.5,0.25 --fit 920x228
+
+python3 scripts/image_treat.py projects/demo hero.jpg \
   --output hero_soft.png --brightness 0.9 --contrast 1.1 --blur 12
 
 python3 scripts/image_treat.py projects/demo hero.jpg \
@@ -280,24 +348,16 @@ python3 scripts/image_treat.py projects/demo title_art.png \
   --output title_art_fit.png --fit 920x228
 ```
 
-Supported operations are brightness, contrast, desaturation/grayscale,
-duotone, Gaussian blur, and `--fit WxH` (downscale to fit inside a pixel
-box, aspect ratio and alpha preserved; never upscales). They compose in a
-fixed order: brightness → contrast → tone treatment → blur → fit. For a cropped
-(cover) placement, pass the size the uncropped image takes when it covers the
-slot: a 1776x592 source cropped into a 920x228 slot takes `--fit 920x307`;
-`--fit 920x228` would leave 684x228 and force an upscale. Desaturation, grayscale, and duotone are
-mutually exclusive. At least one option must produce a real change; animated
-sources are rejected rather than reduced to one frame, while a camera
-multi-picture JPEG (MPO) contributes its primary frame.
+Supported operations are focal-point aspect cropping (`--crop-aspect W:H|WxH`, optional `--focal FX,FY` with `0 <= FX,FY <= 1`, default `0.5,0.5`, clamping to the largest unscaled matching rectangle inside source bounds), brightness, contrast, desaturation/grayscale, duotone, Gaussian blur, and `--fit WxH` (downscale to fit inside a pixel box, aspect ratio and alpha preserved; never upscales). After EXIF orientation, they compose in a fixed order: focal aspect crop → brightness → contrast → tone treatment → blur → fit. `--focal` requires `--crop-aspect`. For an uncropped cover placement, pass the size the uncropped image takes when it covers the slot: a 1776x592 source cropped into a 920x228 slot takes `--fit 920x307`; `--fit 920x228` would leave 684x228 and force an upscale (or pair `--crop-aspect 920x228 --focal 0.5,0.5 --fit 920x228` to produce an exact pre-cropped strip). Desaturation, grayscale, and duotone are mutually exclusive. At least one treatment option must be supplied; animated sources are rejected rather than reduced to one frame, while a camera multi-picture JPEG (MPO) contributes its primary frame.
 Before treatments, 16-bit grayscale uses the same depth normalization as
 [`slice_images.py`](#slice_imagespy), including for a `--fit`-only derivative.
 
 Both input and output are bare filenames directly under `images/`; output must
-be a new `.png` file, or a new `.jpg` file when the source is opaque (a
-photograph downscaled with `--fit` keeps its weight in check that way; a
-source with transparency is refused for `.jpg`). The tool keeps the EXIF-corrected display dimensions,
-leaves any alpha mask unchanged, and never overwrites the source or an existing
+be a new `.png` file, or a new `.jpg` file when the **post-crop visible region** is opaque (a
+photograph cropped/downscaled with `--crop-aspect` or `--fit` keeps its weight in check that way; a
+post-crop region containing transparency is refused for `.jpg`). The tool applies EXIF orientation before
+cropping/resizing, preserves the post-crop alpha channel in PNG (resampled with `--fit` when downscaled),
+and never overwrites the source or an existing
 derivative. If `images/image_sources.json` contains the source filename, the
 new record inherits that legal provenance and records `derived_from` plus the
 ordered `treatments`. Run `analyze_images.py` after all planned derivatives are
