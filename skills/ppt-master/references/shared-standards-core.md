@@ -38,7 +38,9 @@ Reference local `<symbol>` (finite positive `viewBox`, instance `width`/`height`
 
 ### 1.5 Authored Native PowerPoint Presets (Conditional)
 
-Generate compact atomic `<g data-pptx-authoring="preset">` fragments exclusively via `preset_shape_svg.py` (inline `data-pptx-preset` + `expand`, or `render` / `render-batch` per [`native-shape-authoring.md`](./native-shape-authoring.md) §1). Accepts `none`, six-digit solid HEX, or local `url(#id)` paint references (gradients/patterns for fill; solid/gradient for stroke), optional opacity, `stroke-width`, strict project `stroke-dasharray`, cap, join, and one shape-only `--filter-id`. Never hand-write or hand-edit canonical metadata or registry paths — re-expand or rerun the helper on any change. Keep text outside the atomic fragment. Details: [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.5.
+Generate compact atomic `<g data-pptx-authoring="preset">` fragments only via `preset_shape_svg.py` or `diagram_fragment_svg.py`, which share the preset renderer ([`native-shape-authoring.md`](./native-shape-authoring.md) §1). Never hand-write or hand-edit canonical metadata or registry paths — re-expand or rerun the helper on any change. Keep text outside the atomic fragment.
+
+**Preset paint** — Use `none`, six-digit solid HEX, or local `url(#id)` paint references (gradients/patterns for fill, solid/gradient for stroke), optional opacity, `stroke-width`, strict project `stroke-dasharray`, cap, join, and one shape-only `--filter-id`. See [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.5.
 
 ---
 
@@ -80,7 +82,8 @@ Every `svg_output/<slide>.svg` contains every visible element intended for that 
 
 ### 4.3 Element Grouping (Mandatory)
 
-- Wrap each logical Slide-local body unit in one descriptive, page-unique top-level `<g id>` with positive root-coordinate `data-pptx-bounds="x y width height"` (including the page title as its own `<g id>`). Standalone compact helper-authored presets stay top-level with `data-pptx-frame` and no bounds. Direct root static framing primitives (background image, full-canvas scrim, free-floating decoration) with a unique `id` and `data-pptx-role` need not wrap in `<g>` — however, **once wrapped in a root `<g>`, every root `<g>` (including `header`, `footer`, `decoration`, `page-number`) MUST declare `data-pptx-bounds`**. Nested edit groups need no bounds and create no animation step.
+- **First pass** — Give each Slide-local playback unit a descriptive, page-unique top-level `<g id>`. Separate the title and independently narrated steps, even when they overlap. Keep each unit’s labels, marks and supporting connectors together. Nested edit groups need no bounds and create no playback step.
+- **Bounds** — Every root group, including static framing, requires positive root-coordinate `data-pptx-bounds="x y width height"`. Standalone compact helper presets instead use `data-pptx-frame` without bounds. Static root primitives (background, scrim, decoration) with unique `id` and `data-pptx-role` need no wrapper.
 - **Graphic overlap and text safety** — Root group bounds may overlap freely. Avoid cross-module text collisions and severe same-module collisions. Structural roles, structured slots, unchanged mirror geometry, and staged Morph endpoints have collision exemptions only. Visible text must fit both its module and the root `viewBox`. Only wholly off-canvas Morph endpoints may set `data-pptx-morph-staging="true"`. Their own module bounds still apply. See [`svg-contract.md`](../scripts/docs/svg-contract.md) §4 for tolerances.
 - **Forbidden**: one giant `<g>` wrapping the whole slide, ungrouped raw Slide-local atoms, one root `<g>` per individual text line/icon, or anonymous root `<g>` elements.
 
