@@ -55,6 +55,32 @@ def record(
     ))
 
 
+def text_container_issue(
+    result: dict, text: ET.Element, group_id: str | None, subject: str, metrics: dict,
+) -> None:
+    """Put the location and the strongest overflow first in short receipts."""
+    edge = max(_BOUNDS, key=lambda side: metrics[f"overflow_{side}_px"])
+    amount = metrics[f"overflow_{edge}_px"]
+    dimension = "height" if edge in {"top", "bottom"} else "width"
+    required, available = metrics[f"required_{dimension}"], metrics[f"available_{dimension}"]
+    lines = metrics["line_count"]
+    direction = {"top": "down", "bottom": "up", "left": "right", "right": "left"}[edge]
+    message = (
+        f"{result.get('file', '')} [{group_id or 'anonymous group'}] "
+        f"text exceeds rect {edge} by {amount:.2f}px "
+        f"({lines} {'line' if lines == 1 else 'lines'}, {dimension} {required:.2f}px required, "
+        f"{available:.2f}px available) — {subject}"
+    )
+    record(
+        result, "warning", message, rule="text_container_overflow",
+        repair_kind="layout_decision", element_id=text.get("id"), group_id=group_id,
+        metrics=metrics, fix_hint=(
+            f"Increase the rectangle {dimension}, move the text {direction}, "
+            "or widen the text box and reflow the lines."
+        ),
+    )
+
+
 def _chart_length_metrics(marker: ET.Element) -> dict:
     """Locate a mismatched category series using the native payload reader."""
     from svg_to_pptx.native_objects.marker_common import _load_payload
@@ -182,19 +208,33 @@ def file_diagnostics(result: dict, root: ET.Element | None) -> list[dict]:
 
 _PROJECT_HINTS = {
     "input": "Check the target path and permissions, then retry with the current authored files.",
-    "source_in_lock": "Remove the Source parent from spec_lock.md ## images. Lock only placed derivatives.",
+    "source_in_lock": "Check the §VIII Source and derivative rows, then regenerate spec_lock.md with compile-lock.",
     "source_referenced": (
         "Point SVG href to the placed derivative or give the original a placed Type in design_spec.md §VIII."
     ),
     "source_without_derivative": (
-        "Set the derivative's §VIII Reference to 'Derived from <filename>' or correct the parent's Source Type."
+        "Place an image_treat.py derivative or set the planned child's §VIII Reference to 'Derived from <filename>'."
     ),
-    "locked_image_source_mismatch": "Match spec_lock.md source= to design_spec.md §VIII Acquire Via.",
+    "svg_image_missing_spec": (
+        "Use a planned image or run image_treat.py on its approved original and reference the new file in images/."
+    ),
+    "planned_image_no_crop_violation": (
+        "Regenerate from the no-crop original without --crop-aspect and place the result with an unclipped meet."
+    ),
+    "locked_image_unreferenced": "Place the image on its binding slide or verify the §VIII resource entry.",
+    "locked_image_source_mismatch": "Check §VIII Acquire Via, then rerun project_manager.py compile-lock.",
     "illustration": "Reconcile design_spec.md §VIII placed rows, spec_lock.md ## images and SVG href.",
     "animation": "Align animations.json slide and target IDs with the authored SVG roster.",
     "template": "Reconcile the template roster and placeholders with its design_spec.md.",
     "communication_trace": "Match design_spec.md page IDs and declarations to the authored SVG roster.",
     "pptx_structure": "Check the reported Master/Layout and slot declarations against the selected prototype.",
+    "visual_craft": "Upgrade visual variety, surface depth, and native visual carriers before publishing.",
+    "deck_table_overuse": (
+        "Limit full-page text tables to 1-2 slides; convert multi-region, process, or numeric slides into geo_map.py maps, diagrams, or charts."
+    ),
+    "deck_flat_visual_craft": (
+        "Add surface depth (s.background() gradient/pattern, restrained drop_shadow/glow) and bespoke visual anchors so the deck does not read flat."
+    ),
 }
 
 
@@ -202,12 +242,13 @@ def project_diagnostic(scope: str, severity: str, message: str, kind: str = "") 
     """Reuse project rule identifiers. Deck-wide findings have no single page."""
     hint = _PROJECT_HINTS.get(kind, _PROJECT_HINTS[scope])
     if scope == "pptx_structure" and "spec_lock.md" in message:
-        hint = "Align the cited spec_lock.md section with design_spec.md, then rerun project_manager.py validate."
+        hint = "Check design_spec.md and rerun project_manager.py compile-lock followed by validate."
     if scope == "communication_trace" and "Native-ready" in message:
         hint = "Match the design_spec.md Native-ready keys to the page's data-pptx-replace-with markers."
+    repair_kind = "layout_decision" if scope == "visual_craft" else "semantic_decision"
     return dict(
         rule=kind or scope, severity=severity, page=None, element_id=None, group_id=None,
-        message=message, metrics={}, repair_kind="semantic_decision",
+        message=message, metrics={}, repair_kind=repair_kind,
         fix_hint=hint,
     )
 

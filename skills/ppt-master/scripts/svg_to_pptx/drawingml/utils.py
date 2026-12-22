@@ -68,7 +68,7 @@ _WINDOWS_EA_FACES = {
 EA_FONTS = _WINDOWS_EA_FACES | {
     'PingFang SC', 'PingFang TC', 'PingFang HK',
     'Microsoft JhengHei',
-    'SimSun', 'SimHei', 'FangSong', 'KaiTi', 'STKaiti',
+    'SimSun', 'NSimSun', 'SimHei', 'FangSong', 'KaiTi', 'STKaiti',
     'STHeiti', 'STSong', 'STFangsong', 'STXihei', 'STZhongsong',
     'Hiragino Sans', 'Hiragino Sans GB', 'Hiragino Mincho ProN',
     'Hiragino Kaku Gothic ProN', 'Hiragino Kaku Gothic Pro',
@@ -105,7 +105,6 @@ SYSTEM_FONTS = {'system-ui', '-apple-system', 'BlinkMacSystemFont'}
 
 # macOS/Linux-only fonts -> Windows equivalents
 FONT_FALLBACK_WIN = {
-    '微软雅黑': 'Microsoft YaHei',
     'PingFang SC': 'Microsoft YaHei',
     'PingFang TC': 'Microsoft JhengHei',
     'PingFang HK': 'Microsoft JhengHei',
@@ -171,17 +170,40 @@ GENERIC_FONT_MAP = {
     'serif': 'Times New Roman',
 }
 
-_FONT_CANONICAL_NAMES = {
-    name.casefold(): name
-    for name in EA_FONTS | SYSTEM_FONTS | FONT_FALLBACK_WIN.keys() | GENERIC_FONT_MAP.keys()
-}
-
 # When the latin font is serif and no EA font is specified,
 # prefer SimSun (serif CJK) over Microsoft YaHei (sans-serif CJK).
 _SERIF_LATIN = {
     'Times New Roman', 'Georgia', 'Garamond', 'Palatino', 'Palatino Linotype',
     'Book Antiqua', 'Cambria', 'SimSun', 'Liberation Serif', 'DejaVu Serif',
 }
+
+# Resolve localized names and case before classifying scripts and applying Windows fallbacks.
+_FONT_CANONICAL_NAMES = {
+    name.casefold(): name
+    for name in EA_FONTS | SYSTEM_FONTS | _SERIF_LATIN | FONT_FALLBACK_WIN.keys() | GENERIC_FONT_MAP.keys()
+}
+_FONT_CANONICAL_NAMES.update({
+    '微软雅黑': 'Microsoft YaHei', '微軟雅黑': 'Microsoft YaHei',
+    '微软雅黑 light': 'Microsoft YaHei Light', '微軟雅黑 light': 'Microsoft YaHei Light',
+    '等线': 'DengXian', '等線': 'DengXian',
+    '等线 light': 'DengXian Light', '等線 light': 'DengXian Light',
+    '宋体': 'SimSun', '宋體': 'SimSun',
+    '新宋体': 'NSimSun', '新宋體': 'NSimSun',
+    '黑体': 'SimHei', '黑體': 'SimHei',
+    '楷体': 'KaiTi', '楷體': 'KaiTi',
+    '仿宋': 'FangSong',
+    '华文细黑': 'STXihei', '華文細黑': 'STXihei',
+    '华文中宋': 'STZhongsong', '華文中宋': 'STZhongsong',
+    '华文楷体': 'STKaiti', '華文楷體': 'STKaiti',
+    '华文仿宋': 'STFangsong', '華文仿宋': 'STFangsong',
+    '华文行楷': 'STXingkai', '華文行楷': 'STXingkai',
+    '华文新魏': 'STXinwei', '華文新魏': 'STXinwei',
+    '微软正黑体': 'Microsoft JhengHei', '微軟正黑體': 'Microsoft JhengHei',
+    '细明体': 'MingLiU', '細明體': 'MingLiU',
+    '新细明体': 'PMingLiU', '新細明體': 'PMingLiU',
+    '细明体 hkscs': 'MingLiU_HKSCS', '細明體 hkscs': 'MingLiU_HKSCS',
+    '标楷体': 'DFKai-SB', '標楷體': 'DFKai-SB',
+})
 
 # Common Office/OS faces accepted without a custom-font warning on their
 # corresponding target locale. Actual playback availability remains
@@ -2597,7 +2619,7 @@ def project_paint_reference_errors(root: ET.Element) -> list[str]:
             elif property_name == 'fill' and elem_tag_lower in fill_shape_tags:
                 allowed_tags = ('lineargradient', 'radialgradient', 'pattern')
             elif property_name == 'stroke' and elem_tag_lower in stroke_shape_tags:
-                allowed_tags = ('lineargradient', 'radialgradient')
+                allowed_tags = ('lineargradient', 'radialgradient', 'pattern')
             elif property_name == 'fill' and elem_tag_lower in {'text', 'tspan'}:
                 target_tag = (_svg_element_tag(target) or str(target.tag)).lower()
                 if target_tag == 'pattern' and target.get(PROJECT_TEXT_IMAGE_FILL_ATTR) is not None:
@@ -2615,7 +2637,7 @@ def project_paint_reference_errors(root: ET.Element) -> list[str]:
                 and elem_tag_lower == 'g'
                 and not has_text_descendant
             ):
-                allowed_tags = ('lineargradient', 'radialgradient')
+                allowed_tags = ('lineargradient', 'radialgradient', 'pattern')
             else:
                 allowed_tags = ()
 
@@ -3116,7 +3138,7 @@ def project_filter_errors(root: ET.Element, *, warnings: list[str] | None = None
             errors.add(
                 f'{label} cannot use filter; supported native targets are '
                 'rect, circle, image, path, polygon, text, a validated compact authored-'
-                'preset shape, and an exact registered carrier group'
+                'preset shape or connector, and an exact registered carrier group'
             )
         if tag == 'image' and elem.get('clip-path') is not None:
             errors.add(
@@ -3284,11 +3306,11 @@ def project_filter_errors(root: ET.Element, *, warnings: list[str] | None = None
 
 
 def _is_compact_authored_preset_filter_target(elem: ET.Element) -> bool:
-    """Recognize one validated project-authored preset shape filter target."""
+    """Recognize one validated project-authored preset filter target."""
     if (
         _svg_element_tag(elem) != 'g'
         or elem.get('data-pptx-authoring') != 'preset'
-        or elem.get('data-pptx-object') != 'shape'
+        or elem.get('data-pptx-object') not in {'shape', 'connector'}
         or elem.get('data-pptx-part') is not None
     ):
         return False
@@ -3418,15 +3440,19 @@ def is_picture_effect_carrier(elem: ET.Element) -> bool:
         )
     if (
         _svg_element_tag(picture) != 'svg'
-        or owner_kind != 'picture'
-        or picture.get('data-pptx-object') != 'picture'
         or picture.get('viewBox') is None
         or picture.get('preserveAspectRatio') != 'none'
     ):
         return False
     shape_id = elem.get('data-pptx-shape-id')
-    if (
-        shape_id is None
+    if owner_kind is None:
+        # Authored crops have no imported picture identity. The nested SVG
+        # validator checks the full viewport and unit-image contract.
+        if picture.get('data-pptx-object') is not None or picture.get('overflow') != 'hidden':
+            return False
+    elif (
+        owner_kind != 'picture' or picture.get('data-pptx-object') != 'picture'
+        or shape_id is None
         or picture.get('data-pptx-shape-id') != shape_id
     ):
         return False

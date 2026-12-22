@@ -1,10 +1,10 @@
-> Default Generate also loads [`executor-base.md`](./executor-base.md); Quick loads this branch with its own §2 anchors.
+> Consult alongside [`executor-base.md`](./executor-base.md) when composing with images.
 
 # Executor Image Branch
 
-Executor authority for prepared images, crop policy, and slide-level composition (part of the always-loaded Executor bundle in [`executor-base.md`](./executor-base.md)).
+On-demand guidance for prepared images, crop policy and slide composition.
 
-**Asset status** — Apply the status table and reference syntax in [`svg-image-embedding.md`](./svg-image-embedding.md). Use only prepared assets, including derivatives. For every `Sourced` or manifest-backed image, follow [`executor-web-image.md`](./executor-web-image.md) and check `image_sources.json` for attribution.
+**Asset status** — Apply the status table and reference syntax in [`svg-image-embedding.md`](./svg-image-embedding.md). Use prepared assets and local maps or derivatives per [`plan-core.md`](./plan-core.md) §5.1. For every `Sourced` or manifest-backed image (and any derivative inheriting from it), follow [`executor-web-image.md`](./executor-web-image.md) and check `image_sources.json` for attribution.
 
 **Template-bundled images**: [`apply-template-workspace.md`](../workflows/stages/apply-template-workspace.md) copies them into project `images/`; every page, including `mirror`, rebases the same bytes to exact `../images/<name>` (a transport rewrite, not a visual edit). Never keep a bare or source-template href.
 
@@ -25,12 +25,12 @@ Executor authority for prepared images, crop policy, and slide-level composition
 <image href="../images/hero.jpg" x="…" y="…" width="…" height="…" preserveAspectRatio="xMidYMid slice" clip-path="url(#heroClip)"/>
 ```
 
-**Crop policy** — Read §VIII and its lock projection (`source`, `crop`) or Quick's active decisions. Return missing or conflicting projections upstream.
+**Crop policy** — Read §VIII and its lock projection (`source`, `crop`) or Quick Mode context. Return missing or conflicting projections upstream.
 
 - **`crop=no-crop`** — On each slide using the asset, keep at least one complete, visible, unclipped instance with any of the nine `meet` anchors. An auxiliary detail may crop the same source only while that complete instance stays visible on the slide. Never stretch any instance.
 - **`crop=adaptive`** — Choose complete display or a focal-safe crop from purpose, source ratio, and available space. If focus is uncertain, use unclipped `meet`.
 
-**Hard rule — same-source addressable crops, only when adopted**: no layout suggestion (including `#M1-11`) activates this transport, and `#M1-09` is a deliberate-offset treatment with no registered or Morph continuity. Use it only when independent crops must preserve one exact scene map or an explicit editable/Morph requirement needs them: reuse one exact `href` without slice assets, give every independent object a stable page-unique id and its own nested crop wrapper, and derive every wrapper `viewBox` from one shared source-to-page transform over the union of the visible containers, so gaps remove pixels without rescaling. The wrapper grammar and the shaped-frame clip form are [`svg-effects.md`](./svg-effects.md) §6.5; repeated crops or SVG/PPT drift fail. DrawingML image `<clipPath>` supports one closed contour only (never disjoint subpaths): use `#M1-10` (a single image behind a foreground cutout mask) for unsplit multi-window reveals, and `#M1-11` registered single-contour crops when windows must stay independently editable or Morphable.
+**Hard rule — same-source addressable crops, only when adopted**: no layout suggestion (including `#M1-11`) activates this transport, and `#M1-09` is a deliberate-offset treatment with no registered or Morph continuity. Use it only when independent crops must preserve one exact scene map or an explicit editable/Morph requirement needs them: reuse one exact `href` without slice assets, give every independent object a stable page-unique id and its own nested crop wrapper, and derive every wrapper `viewBox` from one shared source-to-page transform over the union of the visible containers, so gaps remove pixels without rescaling. The wrapper grammar and the shaped-frame clip form are [`svg-effects.md`](./svg-effects.md) §6.5; verify shared source-to-page registration and frame aspect match in review (the checker validates per-window geometry and bounds, not cross-window scene registration). DrawingML image `<clipPath>` supports one closed contour only (never disjoint subpaths): use `#M1-10` (a single image behind a foreground cutout mask) for unsplit multi-window reveals, and `#M1-11` registered single-contour crops when windows must stay independently editable or Morphable.
 
 **Hard rule — visible-layer timing**: every crop, lens, scrim, comparison, evidence, or annotation layer an adopted motion plan needs already exists in the final SVG; the motion stage may regroup ordinary Slide-local content but never invents or modifies visible content. When no legal unit can serve a non-binding suggestion, simplify to available units, a page transition, or `none`; an unrepresentable explicit requirement follows failure recovery.
 

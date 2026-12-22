@@ -290,7 +290,7 @@ locked registry layers to validate every compact atom.
 | Local `fill` / `stroke` plus supported paint attributes | Base paint is written once on the group; a visible stroke also carries an explicit width. Canonical page/template authoring keeps channel paint local. Compatible ancestor paint/opacity may compose under the general SVG rules and receives a recommendation warning. |
 | Miter limit | `--stroke-miterlimit` or batch `stroke_miterlimit` uses §6.6. Requires a stroke and is unavailable in clip mode. |
 | Open preset line ends | `--marker-start` / `--marker-end` or batch `marker_start` / `marker_end` accept a local id or `url(#id)` per §1.1. Use `fill="none"` with one visible open stroke, as on `arc`. Closed, filled, multiple-contour and clip-path presets reject markers. The helper puts them on the stroked path and expansion copies them to the native geometry carrier. |
-| Optional direct `filter="url(#id)"` | Shape presets only: the helper writes one exact local reference to a direct `svg-effects.md` §6.4 filter definition. It compiles once on the complete native shape; connector presets, inline style, ordinary group filters, and child-path filters remain unsupported. |
+| Optional direct `filter="url(#id)"` | Shape presets and validated compact connectors: the helper writes one exact local reference to a direct `svg-effects.md` §6.4 filter definition. It compiles once on the complete native shape or connector; inline style, ordinary group filters, and child-path filters remain unsupported. |
 | Ordered direct `<path>` children | Browser-visible registry layers only. Each child carries its required paint overrides and any §1.1 line ends on the open stroke. Keep labels and decorations outside the atomic group. |
 | No carrier / wrapper / fingerprint | `data-pptx-part`, hidden geometry carriers, preview wrappers, and `data-pptx-preview-sha256` belong to expanded import/compatibility transport, not canonical project authoring. |
 | Component metadata | In component fragments the validator admits only `data-pptx-authoring`, `data-pptx-prst`, `data-pptx-frame`, `data-pptx-object`, `data-pptx-shape-name` and registered `data-pptx-av-*` adjustments on the compact preset group, plus `data-pptx-path-index` on its direct registry paths. All other `data-pptx-*` attributes are rejected. |
@@ -316,8 +316,7 @@ mirrored or third-party contours.
 HEX, or local `url(#id)` paint references (gradients and patterns for fill;
 solid or gradient for stroke — presets with zero-width/zero-height stroked
 lines reject objectBoundingBox gradient strokes), optional fill/stroke opacity,
-stroke width, §6.6 dash, cap, join and miter limit, and one
-shape-only local filter id under `svg-effects.md` §6.4. Multi-path presets with
+stroke width, §6.6 dash, cap, join and miter limit, and one local filter id under `svg-effects.md` §6.4. Multi-path presets with
 gradient fills export as `Native-normalized` (`a:prstGeom` + `a:gradFill`,
 without per-face preview tint derivation). Registry-derived multi-path
 darken/lighten colors for solid fills and other contextual derivatives need no
@@ -440,11 +439,11 @@ narrower explicit solid-background ownership contract in
 **Flat packaging**: `pptx_structure.mode: flat` keeps represented objects
 Slide-local; export emits one clean Master plus Blank Layout, removes stock
 content placeholders/Layout inventory, and retains the standard
-date/footer/slide-number hooks. Without a Layout/Deck owner, Quick uses the
-same ownership with converter-default theme scaffolding. Reusable Layouts are
-mapped through `page_layouts` / `page_pptx_layouts` in Default and inferred
-from the complete structured SVG roster in Quick; ownership is never inferred
-from repeated Slide-local geometry.
+date/footer/slide-number hooks. Quick Mode derives themes from SVG pages
+for flat decks without templates. For structured decks, Quick Mode resolves
+Layouts from the complete SVG roster. Guided Mode uses `page_layouts` for
+input provenance and `page_pptx_layouts` for output assignments. Neither mode
+infers ownership from repeated Slide-local geometry.
 
 **Root-group bounds and text collision checks**: every visible direct root `<g>`
 except a compact helper-authored preset atom declares root-coordinate

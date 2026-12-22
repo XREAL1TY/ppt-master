@@ -1,12 +1,12 @@
-> Machine metadata and validation details: [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.4–§1.5. Full 187-name preset list: [`preset-shape-vocabulary.md`](./preset-shape-vocabulary.md) (resident with the core).
+> Machine metadata and validation details: [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.4–§1.5. Full 187-name preset list: [`preset-shape-vocabulary.md`](./preset-shape-vocabulary.md) (on demand in Generate).
 
 # Native Shape Authoring Reference
 
-Author editable DrawingML presets and PowerPoint-style Boolean contours. For allowed preset generators and atom integrity follow [`shared-standards-core.md`](./shared-standards-core.md) §1.5; for contour selection by visual role see [`executor-base.md`](./executor-base.md) §3.0.
+Author editable DrawingML presets and PowerPoint-style Boolean contours. For allowed preset generators and atom integrity follow [`shared-standards-core.md`](./shared-standards-core.md) §1.5; for contour selection by visual role see [`executor-base.md`](./executor-base.md) §1.3.
 
-## 1. Inline Preset Shorthand (Default) and Fragment Helpers
+## 1. Inline Preset Shorthand (Raw SVG) and Fragment Helpers
 
-**Inline shorthand (Generate default)** — Write empty elements in `svg_output/*.svg`. Live Preview renders them immediately. Give drawn shapes visible paint. Omit a shape ID for automatic naming. Connector presets infer their object kind and need a stroke.
+**Inline shorthand (raw-SVG authoring; flat Generate decks default to `g.preset()` / `g.connector()` in `svg_slide.py`)** — Write empty elements in `svg_output/*.svg`. Live Preview renders them immediately. Give drawn shapes visible paint. Omit a shape ID for automatic naming. Connector presets infer their object kind and need a stroke.
 
 ```xml
 <g id="stage" data-pptx-preset="homePlate" data-pptx-frame="80 200 240 72" fill="#2563EB"/>
@@ -24,7 +24,7 @@ Author editable DrawingML presets and PowerPoint-style Boolean contours. For all
 </g>
 ```
 
-**Expansion** — For Generate follow [`executor-base.md`](./executor-base.md) §3, including the optional label preflight. For Create Template or Edit Native PPTX pass explicit SVG files or directories to `preset_shape_svg.py expand`, or insert rendered fragments directly.
+**Expansion** — For Generate follow [`executor-base.md`](./executor-base.md) §3. For Create Template or Edit Native PPTX pass explicit SVG files or directories to `preset_shape_svg.py expand`, or insert rendered fragments directly.
 
 **DrawingML text layout reference** — `expand --json` reports `text_rect_px` for newly expanded shapes only. In a fragment, `Draft.preset()` returns the same `(x, y, w, h)` bounds, e.g. `d.preset("homePlate", 80, 200, 240, 72, fill="#2563EB")`. Missing or nonfinite rectangles and nonpositive widths or heights yield `null` / `None`.
 
@@ -110,7 +110,7 @@ Use `data-pptx-frame` for `<g>`. A `<rect>` or `<clipPath>` may instead use `x`/
 | Shape text | Stays outside atomic preset fragments as editable sibling `<text>` |
 | Open strokes | For an unfilled `arc` or connector, add `--marker-start "url(#tip)"` or `--marker-end "url(#tip)"`. Define the marker in page `<defs>` per [`shared-standards-core.md`](./shared-standards-core.md) §1.1. |
 | Gradient / pattern / dash | Supported directly on `preset_shape_svg.py` (solid/gradient/pattern fill; solid/gradient/dash stroke); exports as native `a:gradFill`, `a:pattFill`, and line dashes |
-| Shadows & glows | Pass one page-defined filter via `--filter-id` (shape presets only, [`svg-effects.md`](./svg-effects.md) §6.4) |
+| Shadows & glows | Pass one page-defined filter via `--filter-id` (shape presets and validated compact connectors, [`svg-effects.md`](./svg-effects.md) §6.4) |
 | Booleans in PPTX | Export as editable `a:custGeom` (discarding operand history); keep siblings independent when separate editing or Morphing matters |
 
 ## 6. Boolean Materialization Contract
