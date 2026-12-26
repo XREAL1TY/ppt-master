@@ -220,9 +220,15 @@ The command stops at the first hard failure and leaves publication to the caller
    in `images/image_queries.json` and `images/image_prompts.json`.
    `Needs-Selection` and `Needs-Manual` block release even when the file exists.
    Skipped, cancelled and replanned tasks are excluded. Warnings are advisory.
-3. Split `notes/total.md` when present. Guided §I `Speaker Notes` enabled requires
-   the file and a non-empty body per slide. Disabled suppresses stale notes.
-   Override with `--with-notes` or `--no-notes`.
+3. Split `notes/total.md` when present and reconcile `notes.pages` with the
+   actual embedded notes slides in `draft.report.json`. Guided §I
+   `Speaker Notes` enabled requires the file and a non-empty body per slide.
+   Disabled suppresses stale notes. When notes are neither required nor
+   disabled and `notes/total.md` is missing, the draft embeds matching
+   non-empty per-page files (exact stem match or exact legacy `slideNN` /
+   `slide_NN` alias) and reports `notes.status` as `embedded` with the actual
+   embedded page count (otherwise `absent`). Override with `--with-notes` or
+   `--no-notes`.
 4. Validate the selected animation file. Guided §I `Custom Animations` enabled
    requires a sidecar. Disabled keeps existing `animations.json` settings.
    Without a sidecar or an explicit motion choice, it passes `-a none` and
@@ -240,13 +246,18 @@ The command stops at the first hard failure and leaves publication to the caller
 6. Render the PDF, ODP and contact sheet when LibreOffice is available.
    `preview_status` is `passed`, `skipped` for `--skip-preview`, or
    `skipped_no_libreoffice` when unavailable. A rendering failure stops the run.
+   LibreOffice Impress cannot render Office 2016+ ChartEx (`cx:chart`). For
+   `chartex_slides`, review the separate SVG references listed in
+   `chartex_svg_previews` (`validation/preview/chartex_svg/slide-NN.png`) when
+   available, or check the charts in PowerPoint.
 7. Check the draft with this run's PDF and ODP if rendered. Write
    `validation/preview/delivery_receipt.json`. Zero blockers allow publication
    even with advisories.
 
 The default output is a short text summary. `--json` emits one compact object
 with the resolved `mode` (`quick` or `guided`), `svg_final` (`generated` or `skipped`),
-`status`, `failed_step`, `expanded`, `slide_count`, `checker` (passed, total, errors, warnings, p50_pt, nonzero carrier counts,
+`status`, `failed_step`, `expanded`, `slide_count`, `checker` (passed, total, errors, warnings
+as file counts, optional `warning_diagnostics` as total warning diagnostics, p50_pt, nonzero carrier counts,
 compact `typography` percentiles and `by_category`, optional `font_notes` and
 grouped `warning_summary`), `notes` (status and pages),
 `animations`, `draft_pptx`, `postflight`, `preview_status`, `contact_sheet`, `delivery` (status,
@@ -267,8 +278,8 @@ category (`body`, `table`, `footer_source`). A readability signal adds
 checked once. `checker.font_notes` reports local preview substitutions or
 old-style numerals in use. These observations leave export fonts and warning
 thresholds unchanged. The JSON receipt trims optional samples to stay below
-2,400 UTF-8 bytes. If long paths or errors still exceed the budget, it sets
-`truncated` and can omit paths or the publish command. See
+2,400 UTF-8 bytes and sets `truncated: true` whenever any warning rules, file
+lists, samples, paths, or errors are shortened. See
 `validation/svg_quality_report.json` for full metrics.
 
 When `preview_status` is `passed`, inspect the returned contact sheet once.

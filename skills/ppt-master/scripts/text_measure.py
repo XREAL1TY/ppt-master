@@ -44,6 +44,8 @@ from svg_to_pptx.drawingml.utils import (  # noqa: E402
 
 
 # Optical alignment estimates ink below the baseline. Frame checks keep the full descent.
+FRAME_ASCENT_EM = 0.85
+FRAME_DESCENT_EM = 0.35
 VISUAL_DESCENT_EM = 0.10
 
 _CLOSING_PUNCTUATION = frozenset(',.;:!?)]}、，。；：！？）》」』】”’،؛؟')
@@ -351,13 +353,14 @@ def wrap_text(
 
 
 def wrap_text_with_joins(
-    text: str, *, size: float, max_width: float, **style: str | float,
+    text: str, *, size: float, max_width: float, balance_short_cjk: bool = False, **style: str | float,
 ) -> tuple[list[str], list[float], list[tuple[str, float]], list[bool]]:
     """Also report whether each soft wrap consumed a space before the next line."""
     lines, widths, oversized, joins = [], [], [], []
     units = _protected_units(text)
     wrapped = _wrap_units(
         units, max_width, lambda _, s: measure_text(s, size=size, **style), uniform_style=True,
+        balance_short_cjk=balance_short_cjk,
     )
     for start, line, width in wrapped:
         lines.append(line)
@@ -384,7 +387,18 @@ def write_wrapped_text(
         span.text = line
 
 
-def _wrap_units(units, max_width, measure, *, uniform_style=False):
+def cjk_orphan_length(previous: str, tail: str, *, display_title: bool = False) -> int:
+    """Return the length of a stranded Han ending, excluding surrounding punctuation."""
+    if not previous or not tail or tail[0] in '·•●▪■◆◇◦‣-–—' or previous[-1] in '。！？；：.?!;:':
+        return 0
+    core = tail.strip(' \t\r\n。！？；：、，.?!,;:"\'“”‘’（）()【】[]〔〕《》〈〉「」『』—–-·…')
+    if not re.fullmatch(r'[\u4e00-\u9fff]{1,2}', core) or not re.search(r'[\u4e00-\u9fff]', previous):
+        return 0
+    minimum = 12 if len(core) == 2 else (4 if display_title else 8)
+    return len(core) if len(''.join(previous.split())) >= minimum else 0
+
+
+def _wrap_units(units, max_width, measure, *, uniform_style=False, balance_short_cjk=False):
     """Yield the start unit, text and measured width, preserving oversized units intact."""
     if not units:
         yield 0, '', 0.0
@@ -448,7 +462,28 @@ def _wrap_units(units, max_width, measure, *, uniform_style=False):
                 and greedy_lines(preferred_end) <= greedy_lines(end)
             ):
                 end, width = preferred
-        yield start, _joined_units(units, start, end), width
+        line = _joined_units(units, start, end)
+        # Rebalance only the final automatic break. Move whole Han units and
+        # remeasure both sides with their actual styles, never adding a line.
+        if 0 < len(units) - end <= 2 and width <= max_width:
+            orphan = cjk_orphan_length(line, _joined_units(units, end, len(units)))
+            split = end - (3 - orphan)
+            if orphan and split > start and all(re.fullmatch(r'[\u4e00-\u9fff]', u) for u in units[split:end]):
+                shorter = _joined_units(units, start, split)
+                measured = candidate_width(start, shorter)
+                if (width * _PREFERRED_BREAK_MIN_FILL - 1e-6 <= measured <= max_width
+                        and fit(split)[0] == len(units)):
+                    line, width, end = shorter, measured, split
+            # Narrow table cells may have too little text for the prose rule.
+            # Keep at least two protected units on each side of the break.
+            if (balance_short_cjk and end == len(units) - 1 and end - start >= 3
+                    and all(re.fullmatch(r'[\u4e00-\u9fff]', u.lstrip(' ')) for u in units[-2:])
+                    and fit(end - 1)[0] == len(units)):
+                shorter = _joined_units(units, start, end - 1)
+                measured = candidate_width(start, shorter)
+                if measured <= max_width:
+                    line, width, end = shorter, measured, end - 1
+        yield start, line, width
         start = end
 
 
@@ -485,8 +520,8 @@ def text_box(
 ) -> dict[str, float]:
     """Calculate the module bounds for a positioned text block."""
     left = x - width / 2 if anchor == 'middle' else x - width if anchor == 'end' else x
-    top = baseline_y - 0.85 * size
-    bottom = baseline_y + (lines - 1) * dy + 0.35 * size
+    top = baseline_y - FRAME_ASCENT_EM * size
+    bottom = baseline_y + (lines - 1) * dy + FRAME_DESCENT_EM * size
     return dict(x=left, y=top, width=width, height=bottom - top, top=top, bottom=bottom)
 
 

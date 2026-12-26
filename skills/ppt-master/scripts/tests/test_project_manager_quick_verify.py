@@ -194,6 +194,34 @@ class QuickVerifyTests(unittest.TestCase):
         with zipfile.ZipFile(self._publish(result)) as archive:
             self.assertIn(b"Regional results.", archive.read("ppt/notesSlides/notesSlide1.xml"))
 
+    def test_receipt_counts_page_notes_embedded_without_total(self) -> None:
+        self.notes.unlink()
+        self.slide.with_name("02_costs.svg").write_text(_SVG, encoding="utf-8")
+        page_note = self.notes.with_name("01_sales.md")
+        for text, expected in (
+            (None, {"status": "absent", "pages": 0}),
+            ("#", {"status": "absent", "pages": 0}),
+            ("Earlier split.", {"status": "embedded", "pages": 1}),
+        ):
+            with self.subTest(expected=expected):
+                if text:
+                    page_note.write_text(text, encoding="utf-8")
+                receipt = self._json("--skip-preview", "--no-animations")
+                self.assertEqual(receipt["slide_count"], 2)
+                self.assertEqual(receipt["notes"], expected)
+                with zipfile.ZipFile(self.draft) as archive:
+                    embedded = [name for name in archive.namelist() if name.startswith("ppt/notesSlides/notesSlide")]
+                self.assertEqual(len(embedded), expected["pages"])
+
+        # Reconcile split page count when one slide's note strips to empty Markdown.
+        page_note.unlink()
+        self.notes.write_text("# 01_sales\nRegional results.\n\n---\n\n# 02_costs\n#\n", encoding="utf-8")
+        receipt = self._json("--skip-preview", "--no-animations")
+        self.assertEqual(receipt["notes"], {"status": "split", "pages": 1})
+        with zipfile.ZipFile(self.draft) as archive:
+            embedded = [name for name in archive.namelist() if name.startswith("ppt/notesSlides/notesSlide")]
+        self.assertEqual(len(embedded), 1)
+
     def _compile(self, design: str = _DESIGN) -> None:
         (self.project / "design_spec.md").write_text(design, encoding="utf-8")
         compile_lock(self.project)
@@ -464,6 +492,43 @@ class QuickVerifyTests(unittest.TestCase):
         self.assertEqual(result["unpreviewed_effects"]["pages"], {"camera": [1]})
         self.assertEqual(result["delivery"], {"status": "passed-with-advisories", "blockers": 0, "warnings": 1})
 
+    def test_chartex_references_pass_through_without_changing_delivery_inputs(self) -> None:
+        self.failure = None
+        reference = self.preview / "chartex_svg/slide-01.png"
+        note = "LibreOffice Impress cannot render Office 2016+ ChartEx (cx:chart). See chartex_svg/slide-NN.png."
+        fields = {"chartex_slides": [1], "chartex_svg_previews": [str(reference)], "chartex_preview_note": note}
+
+        def simulate(argv, **kwargs):
+            result = self._simulate(argv, **kwargs)
+            if Path(argv[1]).stem == "pptx_preview":
+                result.stdout = json.dumps({**json.loads(result.stdout), **fields})
+            if Path(argv[1]).stem == "pptx_delivery_check":
+                self.assertEqual(argv[-4:], ["--pdf", str(self.preview / "draft.pdf"),
+                                             "--odp", str(self.preview / "draft.odp")])
+            return result
+
+        with patch.object(pptx_preview, "_find_soffice", return_value="soffice"), \
+                patch("subprocess.run", side_effect=simulate):
+            result = self._json()
+            self.assertEqual({key: result[key] for key in fields}, fields)
+            self.assertIn(f"Slides [1]: {note}", self._cli())
+
+    def test_long_chartex_receipt_preserves_review_note_and_publish_command(self) -> None:
+        from project_management.quick_verify import _json_receipt
+
+        pages = list(range(1, 801))
+        receipt = _json_receipt({
+            "chartex_slides": pages,
+            "chartex_svg_previews": [str(self.preview / f"chartex_svg/slide-{i:02d}.png") for i in pages],
+            "chartex_preview_note": "Check chartex_svg/slide-NN.png.", "publish_command": "publish",
+        })
+        self.assertLess(len(receipt.encode("utf-8")) + 1, 2400)
+        compact = json.loads(receipt)
+        self.assertTrue(compact["truncated"])
+        self.assertEqual(compact["chartex_slides"], pages[:4] + pages[-4:])
+        self.assertIn("chartex_svg", compact["chartex_preview_note"])
+        self.assertEqual(compact["publish_command"], "publish")
+
     def test_each_hard_failure_stops_the_sequence_and_bounds_errors(self) -> None:
         self.slide.write_text('<svg><g data-pptx-preset="x"/></svg>', encoding="utf-8")
         for index, (step, script) in enumerate(_STEPS.items(), 1):
@@ -626,6 +691,19 @@ class QuickVerifyTests(unittest.TestCase):
         finding = _compact_warnings({"warning_summary": items}, {})[0]
         self.assertEqual((finding["rule"], finding["files"]), ("image_stretch", ["03.svg"]))
 
+    def test_spacing_and_alignment_survive_frequent_advisories(self) -> None:
+        from project_management.quick_verify import _compact_warnings
+
+        other = [{"rule": f"other_{i}", "count": 10} for i in range(5)]
+        rules = [
+            "misaligned_accent_bar", "crowded_text_blocks", "dangling_accent_bar",
+            "top_heavy_box_content", "table_column_alignment",
+        ]
+        local = [{"rule": rule, "count": 1, "sample": "Gap 2.5px. Inspect."} for rule in rules]
+        rows = _compact_warnings({"warning_summary": other + local}, {})
+        self.assertEqual([row["rule"] for row in rows], rules)
+        self.assertEqual(rows[1]["sample"], "Gap 2.5px")
+
     def test_rendered_wraps_surface_with_pages_in_bounded_receipts(self) -> None:
         from project_management.quick_verify import _delivery, _json_receipt
 
@@ -644,6 +722,7 @@ class QuickVerifyTests(unittest.TestCase):
         self.assertEqual(len(wraps), 3)
         self.assertEqual(wraps[0], {"page": 3, "sample": "95% / 42 人次", "rule": "pdf_figure_wrap"})
         self.assertLessEqual(len(wraps[1]["sample"]), 48)
+        self.assertTrue(summary["truncated"])
         summary["draft_pptx"] = "a" * 2100
         receipt = _json_receipt(summary)
         self.assertLess(len(receipt.encode("utf-8")) + 1, 2400)
@@ -684,7 +763,9 @@ class QuickVerifyTests(unittest.TestCase):
         checker = {"warning_summary": warnings, "warnings": 61}
         receipt = _json_receipt({"checker": checker, "draft_pptx": "a" * 460})
         self.assertLess(len(receipt.encode("utf-8")) + 1, 2400)
-        compact = json.loads(receipt)["checker"]
+        compact_root = json.loads(receipt)
+        self.assertTrue(compact_root["truncated"])
+        compact = compact_root["checker"]
         self.assertEqual(compact["warnings"], 61)
         self.assertEqual(compact["warning_summary"][0], overflow)
         second = compact["warning_summary"][1]
@@ -828,6 +909,7 @@ class QuickVerifyTests(unittest.TestCase):
         self.assertEqual(checker["errors"], 1)
         # Page counts are exclusive. The failed page still contributes a warning summary.
         self.assertEqual(checker["warnings"], 0)
+        self.assertEqual(checker["warning_diagnostics"], 1)
         typo = checker["typography"]
         self.assertEqual(checker["p50_pt"], typo["p50_pt"])
         self.assertLess(typo["p50_pt"], 10.0)
@@ -854,4 +936,154 @@ class QuickVerifyTests(unittest.TestCase):
         self.assertEqual(warning["rule"], "readability_body_small_text")
         self.assertEqual(warning["files"], [self.slide.name])
         self.assertIn("median 12.75 pt (balanced, target 13.5 pt)", warning["sample"])
+        self.assertEqual(result["checker"]["warning_diagnostics"], 1)
+        self.assertNotIn("truncated", result)
         self.assertTrue(self.draft.is_file())
+
+    def test_truncate_text_avoids_mid_number_slicing(self) -> None:
+        from project_management.quick_verify import _compact_warnings_detail, _truncate_text
+
+        trimmed = _truncate_text("01.svg text exceeds rect bottom by 15.04px", 38)
+        self.assertLessEqual(len(trimmed), 38)
+        self.assertTrue(trimmed.endswith("…"))
+        self.assertNotIn("15.", trimmed)
+
+        long_msg = "01_" + "a" * 90 + ".svg [stats-card] text exceeds rect bottom by 15.04px"
+        compact, truncated = _compact_warnings_detail(
+            {},
+            {"diagnostics": [{"rule": "text_container_overflow", "severity": "warning", "page": "01.svg", "message": long_msg}]},
+        )
+        self.assertTrue(truncated)
+        self.assertTrue(compact[0]["sample"].endswith("…"))
+        self.assertNotIn("15.", compact[0]["sample"])
+
+    def test_shortening_warning_at_sentence_or_dash_sets_truncated(self) -> None:
+        from project_management.quick_verify import _compact_warnings_detail
+
+        for rule, separator in (("chamfered_top_rect_band", ". "), ("text_container_overflow", " — ")):
+            with self.subTest(rule=rule):
+                warning = {"rule": rule, "sample": "Conflict" + separator + "Move the bar."}
+                compact, truncated = _compact_warnings_detail({"warning_summary": [warning]}, {})
+                self.assertEqual(compact[0]["sample"], "Conflict")
+                self.assertTrue(truncated)
+
+    def test_real_template_warning_keeps_the_visual_only_exception_and_priority(self) -> None:
+        from project_management.quick_verify import _compact_warnings_detail
+
+        (self.project / "template_install.json").write_text(json.dumps({
+            "schema_version": 1, "active_roster": {"kind": "layout", "files": ["templates/cover.svg"]},
+        }), encoding="utf-8")
+        result = self._json("--skip-preview", "--no-notes", "--no-animations")
+        warning = next(w for w in result["checker"]["warning_summary"] if w["rule"] == "pptx_structure")
+        self.assertIn("visual-only", warning["sample"])
+        self.assertIn("structured layout", warning["sample"])
+        self.assertLessEqual(len(warning["sample"]), 140)
+        other = [{"rule": rule, "count": 8} for rule in (
+            "text_container_overflow", "image_over_text", "image_stretch", "crowded_text_blocks", "map_callout",
+        )]
+        rows, truncated = _compact_warnings_detail({"warning_summary": other + [warning]}, {})
+        self.assertEqual(rows[0], warning)
+        self.assertTrue(truncated)
+
+    def test_checker_summary_uses_file_counts_and_propagates_pre_budget_truncation(self) -> None:
+        from project_management.quick_verify import _check
+
+        (self.project / "validation").mkdir(exist_ok=True)
+        long_sample = "01_" + "a" * 90 + ".svg [stats-card] text exceeds rect bottom by 15.04px"
+        report = {
+            "summary": {
+                "passed": 8, "total": 8, "errors": 0, "warnings": 1,
+                "file_errors": 0, "file_warnings": 0, "project_warnings": 1,
+            },
+            "carrier_receipt": {"totals": {}},
+            "typography": {"p50_pt": 18.0},
+            "diagnostics": [{"rule": "deck_table_overuse", "severity": "warning", "page": None, "message": long_sample}],
+        }
+        (self.project / "validation/svg_quality_report.json").write_text(json.dumps(report), encoding="utf-8")
+        receipt = {
+            "status": "passed",
+            "warning_summary": [{"rule": "deck_table_overuse", "count": 1, "files": [], "sample": long_sample}],
+        }
+        summary: dict = {}
+        with patch("project_management.quick_verify._run", return_value=receipt):
+            _check(self.project, summary, ())
+        self.assertEqual(summary["checker"]["warnings"], 0)
+        self.assertEqual(summary["checker"]["warning_diagnostics"], 1)
+        self.assertTrue(summary.get("truncated"))
+        self.assertTrue(summary["checker"]["warning_summary"][0]["sample"].endswith("…"))
+
+    def test_delivery_error_surfaces_pdf_missing_text_tokens(self) -> None:
+        from project_management.quick_verify import _delivery
+
+        receipt = {
+            "status": "failed",
+            "blocking_count": 1,
+            "warning_count": 0,
+            "issues": [{
+                "severity": "error",
+                "code": "pdf_missing_text",
+                "page": 14,
+                "message": "PDF page 14 lacks extractable slide text.",
+                "missing": ["Ⅶ-47", "序号 346"],
+            }],
+        }
+        summary: dict = {}
+        with patch("project_management.quick_verify._run", return_value=receipt):
+            with self.assertRaises(RuntimeError) as ctx:
+                _delivery(self.draft, [], summary)
+        self.assertIn("[pdf_missing_text]", str(ctx.exception))
+        self.assertIn("Ⅶ-47", str(ctx.exception))
+        self.assertIn("序号 346", str(ctx.exception))
+        self.assertNotIn("truncated", summary)
+
+    def test_delivery_truncation_reaches_json_for_tokens_and_error_count(self) -> None:
+        self.failure = None
+        for missing, count in ((["1" * 240], 1), (list("abcde"), 1), (["abc"], 4)):
+            with self.subTest(count=count, missing=missing):
+                def simulate(argv, **kwargs):
+                    if Path(argv[1]).stem != "pptx_delivery_check":
+                        return self._simulate(argv, **kwargs)
+                    issue = {"severity": "error", "code": "pdf_missing_text", "message": "Absent", "missing": missing}
+                    receipt = {"status": "failed", "blocking_count": count, "warning_count": 0,
+                               "issues": [issue] * count}
+                    return subprocess.CompletedProcess(argv, 1, json.dumps(receipt), "")
+
+                with patch("subprocess.run", side_effect=simulate):
+                    result = self._json("--skip-preview", expected=1)
+                self.assertEqual(result["failed_step"], "delivery")
+                self.assertEqual(result["error"].count("[pdf_missing_text]"), min(count, 3))
+                self.assertTrue(result["truncated"])
+                if len(missing[0]) > 220:
+                    self.assertTrue(result["error"].endswith("…"))
+
+    def test_notes_receipt_matches_draft_and_ignores_backup_filenames(self) -> None:
+        self.notes.unlink()
+        notes_dir = self.project / "notes"
+        (notes_dir / "archive_slide01_backup.md").write_text("STALE-BACKUP-NOTE", encoding="utf-8")
+
+        result = self._json("--skip-preview", "--no-animations")
+        self.assertEqual(result["notes"], {"status": "absent", "pages": 0})
+        with zipfile.ZipFile(self.draft) as archive:
+            self.assertEqual(
+                [n for n in archive.namelist() if n.startswith("ppt/notesSlides/notesSlide") and n.endswith(".xml")],
+                [],
+            )
+
+        # A heading-only markdown note strips to empty and produces no notesSlide.
+        per_slide = notes_dir / "01_sales.md"
+        per_slide.write_text("#\n", encoding="utf-8")
+        result = self._json("--skip-preview", "--no-animations")
+        self.assertEqual(result["notes"], {"status": "absent", "pages": 0})
+
+        # Valid per-slide notes without total.md report embedded with actual page count.
+        per_slide.write_text("Standalone per-slide note.", encoding="utf-8")
+        result = self._json("--skip-preview", "--no-animations")
+        self.assertEqual(result["notes"], {"status": "embedded", "pages": 1})
+        with zipfile.ZipFile(self.draft) as archive:
+            self.assertIn(b"Standalone per-slide note.", archive.read("ppt/notesSlides/notesSlide1.xml"))
+
+        # Explicit --no-notes suppresses embedding and reports disabled.
+        result = self._json("--skip-preview", "--no-animations", "--no-notes")
+        self.assertEqual(result["notes"], {"status": "disabled", "pages": 0})
+        with zipfile.ZipFile(self.draft) as archive:
+            self.assertNotIn("ppt/notesSlides/notesSlide1.xml", archive.namelist())
