@@ -1798,7 +1798,7 @@ class PageTests(unittest.TestCase):
 
     def test_describe_text_lists_live_placement_api(self) -> None:
         text = _run_cli("svg_slide.py", "describe", "text")
-        for term in ("Slide.measure_text(", "Group.text(", "Group.accent_bar(", "Group.text_box(", "box_h"):
+        for term in ("Slide.measure_text(", "Group.text(", "Group.text_stack(", "Group.accent_bar(", "Group.text_box(", "box_h"):
             self.assertIn(term, text)
         with self.assertRaisesRegex(AssertionError, "data_visual_svg.py describe TYPE"):
             _run_cli("svg_slide.py", "describe", "table")
@@ -1815,7 +1815,7 @@ class PageTests(unittest.TestCase):
         self.assertIn("scripts/{build_slides,deck_common,slide_NN}.py", card.splitlines()[0])
         for word in ('role="footer"', "g.subgroup(", '"font":', '"fill":grad', "g.path(", "Rect", "Grid", "Slide",
                      "Group", "top-of-box", 'valign="middle"', "box_h=", "bottom_y", "text(", "spans=",
-                     "bg_photo(", "g.photo(", "rule(", "g.accent_bar(",
+                     "bg_photo(", "g.photo(", "rule(", "g.accent_bar(", "bleed(", "dividers(", "text_stack(",
                      "linear_gradient(", "radial_gradient(", "drop_shadow(", "glow(", "pattern(", 'bg="none"',
                      "ring(", "arc(", "g.line(", "marker_end=", "dash=", "rotate=", "filter=shadow", "rx=",
                      "connector(", "native_object(", "diagram(", "word_cloud",

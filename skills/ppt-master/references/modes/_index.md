@@ -8,7 +8,7 @@ A **mode** is the deck's **narrative + persuasion skeleton** — how the argumen
 
 ## 1. Catalog (5 modes)
 
-Each mode keeps its own authoritative file (narrative skeleton, page-structure tendencies, speaker-notes register, page skeleton example). Opt-in loading in Guided Mode confirmation is owned by [`strategist.md`](../strategist.md) §c; selective on-demand lookup for free design is owned by [`quick-generate.md`](../../workflows/profiles/quick-generate.md) §2 and [`generate-pptx.md`](../../workflows/generate-pptx.md) Step 6.
+Each mode keeps its own authoritative file (narrative skeleton, page-structure tendencies, speaker-notes register, page skeleton example). Opt-in loading in Guided Mode confirmation is owned by [`strategist.md`](../strategist.md) §1c; selective on-demand lookup for free design is owned by [`quick-generate.md`](../../workflows/profiles/quick-generate.md) §2 and [`generate-pptx.md`](../../workflows/generate-pptx.md) Step 6.
 
 | Mode | Narrative skeleton | Typical communication context |
 |---|---|---|
@@ -49,10 +49,10 @@ selecting one for the current deck:
 
 ## 3. How to use
 
-**Resolution scope**: deck-wide (one mode per deck). The five are opt-in catalog references when a user or installed template names one, or selective references when free design needs narrative structure under [`quick-generate.md`](../../workflows/profiles/quick-generate.md) §2 / [`generate-pptx.md`](../../workflows/generate-pptx.md) Step 6; otherwise keep mode unrestricted or write concise custom guidance. Guided Mode records confirmed restrictions under [`strategist.md`](../strategist.md) §c; Executor reads a confirmed or selected preset leaf directly.
+**Resolution scope**: deck-wide (one mode per deck). The five are opt-in catalog references when a user or installed template names one, or selective references when free design needs narrative structure under [`quick-generate.md`](../../workflows/profiles/quick-generate.md) §2 / [`generate-pptx.md`](../../workflows/generate-pptx.md) Step 6; otherwise keep mode unrestricted or write concise custom guidance. Guided Mode records confirmed restrictions under [`strategist.md`](../strategist.md) §1c; Executor reads a confirmed or selected preset leaf directly.
 
 ---
 
 ## 4. Editable projection and escape hatch — `custom`
 
-`custom` is the editable behavior carrier: one deck resolves a single `mode`, and a multi-mode blend is one custom behavior whose paragraph states the executable cadence, not several modes. A custom may use catalog material in any way or none — carrying one preset unchanged is valid — and names only the bases it actually uses. Guided Mode records custom prose only when restricted under [`strategist.md`](../strategist.md) §c; Quick Mode keeps any pacing intent in active context.
+`custom` is the editable behavior carrier: one deck resolves a single `mode`, and a multi-mode blend is one custom behavior whose paragraph states the executable cadence, not several modes. A custom may use catalog material in any way or none — carrying one preset unchanged is valid — and names only the bases it actually uses. Guided Mode marks open proposals per [`strategist.md`](../strategist.md) §1c. Quick Mode keeps pacing in active context.
