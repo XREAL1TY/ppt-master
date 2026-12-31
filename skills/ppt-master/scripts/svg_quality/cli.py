@@ -28,10 +28,14 @@ from xml.etree import ElementTree as ET
 
 from attribution_guard import require_skill_integrity
 from compact_svg_styles import compact_mechanical
+from project_utils import normalize_canvas_format
 from slide_roster import discover_slide_svgs
 from svg_write_guard import reject_svg_symlinks
 
 from .checker import SVGQualityChecker
+
+_KEEP_ZERO_TOTALS = frozenset({"icons", "preset_shapes"})
+_KEEP_ZERO_NATIVE_OBJECTS = frozenset({"chart", "table"})
 
 
 def _first_page_target(target: str) -> str:
@@ -194,10 +198,18 @@ def _compact_receipt(
     carriers = {}
     for key, value in report["carrier_receipt"].items():
         if isinstance(value, dict):
-            # Keep zero page counts visible at the early composition review.
+            # Keep zero page counts and key capability totals visible at composition review.
             value = {
                 name: count for name, count in value.items()
-                if count or (key == "framing" and name.endswith("_pages") and isinstance(count, int))
+                if count or (
+                    isinstance(count, int)
+                    and not isinstance(count, bool)
+                    and (
+                        (key == "framing" and name.endswith("_pages"))
+                        or (key == "totals" and name in _KEEP_ZERO_TOTALS)
+                        or (key == "native_objects" and name in _KEEP_ZERO_NATIVE_OBJECTS)
+                    )
+                )
             }
         if value is not None:
             carriers[key] = value
@@ -290,7 +302,7 @@ def _options() -> argparse.Namespace:
     targets.add_argument("--all", nargs="?", const="projects", metavar="DIR")
     parser.add_argument("--stage", choices=("early", "first-page", "page", "final"))
     parser.add_argument("--page")
-    parser.add_argument("--format")
+    parser.add_argument("--format", type=normalize_canvas_format)
     motion = parser.add_mutually_exclusive_group()
     motion.add_argument("--no-animations", action="store_true")
     motion.add_argument("--animation-config")
@@ -438,7 +450,7 @@ def _check(
             print(f"\n{'=' * 80}")
             print(f"Checking project: {project.name}")
             print("=" * 80)
-            checker.check_directory(str(project))
+            checker.check_directory(str(project), expected_format)
     else:
         checker.partial_roster = stage in {"early", "page", "first-page"}
         if fix:

@@ -23,8 +23,9 @@ import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from config import CANVAS_FORMATS
 from pptx_effects import PICTURE_CONTROLS, TEXT_ARCH
-from project_utils import missing_design_error
+from project_utils import initialized_canvas, missing_design_error
 from slide_roster import discover_slide_svgs
 from svg_to_pptx.animation_config import resolve_animation_config_source
 from svg_to_pptx.pptx_package.export_artifacts import DRAFT, REPORT
@@ -54,6 +55,7 @@ _TEXT_FLOW_SWITCHES = {
     "--reflow-text": "Enable text reflow in the draft",
     "--no-merge": "Keep separate text lines in the draft",
 }
+_KEEP_ZERO_CARRIERS = frozenset({"icons", "preset_shapes", "chart", "table"})
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -421,8 +423,13 @@ def _json_receipt(summary: dict) -> str:
 def _check(project: Path, summary: dict, mode_flags: tuple[str, ...]) -> None:
     if not (project / "svg_output").is_dir():
         raise RuntimeError(f"Expected a project with an svg_output directory at {project}")
+    format_flags: tuple[str, ...] = ()
+    if "--quick-generate" in mode_flags and "--format" not in mode_flags:
+        pinned = initialized_canvas(project)
+        if pinned and pinned in CANVAS_FORMATS:
+            format_flags = ("--format", pinned)
     receipt = _run(
-        "svg_quality_checker.py", project, *mode_flags, "--canonical-authoring",
+        "svg_quality_checker.py", project, *mode_flags, *format_flags, "--canonical-authoring",
         "--stage", "final", "--receipt", "json", receipt=True, summary=summary,
     )
     path = project / "validation/svg_quality_report.json"
@@ -438,7 +445,14 @@ def _check(project: Path, summary: dict, mode_flags: tuple[str, ...]) -> None:
         "errors": counts.get("file_errors", counts["errors"]),
         "warnings": counts.get("file_warnings", counts["warnings"]),
         "p50_pt": typo.get("p50_pt"),
-        "carriers": {name: count for name, count in totals.items() if count},
+        "carriers": {
+            name: count for name, count in totals.items()
+            if count or (
+                name in _KEEP_ZERO_CARRIERS
+                and isinstance(count, int)
+                and not isinstance(count, bool)
+            )
+        },
     }
     if framing := carriers.get("framing"):
         compact_framing: dict = {
