@@ -136,8 +136,10 @@ Place an empty group in `svg_output/` at the intended paint order.
 In both Generate modes, flat decks default to
 [hand-written native SVG](../../references/executor-base.md) in `svg_output/`.
 The optional Python helper `svg_slide.py` writes the same
-editable format. Run [`python3 scripts/svg_slide.py describe`](../svg_slide.py)
-for its API and keep any page-specific scripts in `<project>/scripts/`.
+editable format for triggered pages (recalled studies, shaped photos, scripted
+connectors). Run [`python3 scripts/svg_slide.py describe`](../svg_slide.py) (or
+`describe text`, `describe photo`, `describe study`) for its API and keep any
+page-specific scripts in `<project>/scripts/`.
 
 - `Grid` and `Rect` compute 12-column layouts, weighted splits, insets, grids, and canvas-edge bleeds (`rect.bleed(grid.page, ("top", "right", "bottom"))` / `s.canvas`) without hand-computed XML coordinates or painted surfaces.
 - `Slide` manages root `<svg>`, solid/gradient/pattern `background(fill)` fills (`p:bg`), `bg_photo`, directional 7-stop translucent `scrim` (default `max_opacity=0.80`), gradients, shadows, `picture_fill(image, fit=...)`, `preset_layout(...)`, inline `diagram` (`diagram_fragment_svg.py` with automatic `<defs>` lifting), `formula` (direct OMML compilation, optional `href=`), and inline stubs for `chart`, `table`, `mermaid`, and `component(..., params=...)` (native objects accept optional `href=`).
@@ -1508,8 +1510,11 @@ Behavior:
     Rerun `--draft` if the recorded `svg_fingerprint` has changed.
   - Publication requires a matching `pptx_sha256` in `validation/preview/delivery_receipt.json`,
     status `passed` or `passed-with-advisories`, and zero blockers. It promotes the
-    verified PPTX bytes and records the final `output.path` and `backup_path` in
-    `validation/<stem>.report.json`. The report retains the original paths and
+    verified PPTX bytes, records the final `output.path` and `backup_path` in
+    `validation/<stem>.report.json`, and then cleans up the consumed staging files
+    (`draft.pptx`, `draft.pdf`, `draft.odp`, `draft.report.json`, `draft_meta.json`,
+    `png/`, `chartex_svg/`) while retaining `contact_sheet.png` and
+    `delivery_receipt.json`. The report retains the original paths and
     digests in `draft_source`. Timestamp collisions advance to the next free second.
     Pass `--also-pdf` only for a requested PDF with a matching `pdf_sha256` in the receipt.
   - Passing `--native-charts-and-tables` on a deck whose SVGs declare zero native chart/table markers is a safe no-op after preflight: export succeeds cleanly and omits the `_native_charts_tables` filename tag.
@@ -1526,14 +1531,34 @@ Behavior:
   builder publishes the PPTX and are reported as `enforced-at-build`, not as repeated
   postflight checks.
 - `font_portability` warns when a complete font stack has no concrete family or when
-  the converter resolves its Latin / East Asian role to a typeface that normally
-  requires a custom installation. A recommended stack such as
+  the converter resolves its Latin / East Asian role to a platform-only or unknown
+  typeface that normally requires a custom installation. A recommended stack such as
   `"Microsoft YaHei", Arial, sans-serif` does not warn merely because it ends with a
   generic fallback. Face resolution writes one face per script: the first named
   Latin face fills `latin`, the first named CJK face fills `ea` (and `latin` when
   no Latin face is named), and a generic family fills `latin` only when it
-  precedes every named face. Fonts are never embedded; a missing face substitutes
-  on the viewer's machine.
+  precedes every named face. Curated OFL-1.1 TrueType faces (`scripts/font_catalog.json`)
+  and Office 365 cloud faces export verbatim without silent fallback downgrades.
+- Curated font cache & PowerPoint EOT embedding:
+  - External cache: `scripts/font_assets.py {list,sync,verify}` manages verified
+    OFL-1.1 TrueType sources in `~/.cache/ppt-master/fonts/` (override via
+    `PPT_MASTER_FONT_CACHE_DIR`, always outside Git; set `PPT_MASTER_FONT_OFFLINE=1`
+    or pass `--no-font-download` for offline runs). Downloads write atomically and
+    verify byte size, SHA-256, TrueType `glyf` outlines, and `OS/2.fsType == 0`.
+  - Embedding CLI: `svg_to_pptx.py --font-embed {subset,editable,full,none}`
+    (default `subset`) embeds only curated OFL-1.1 faces actually rendered by the
+    deck as uncompressed W3C EOT v2.1 `ppt/fonts/fontN.fntdata` parts (subsetting
+    before instantiating variable fonts, preserving roundtrip source font parts,
+    and placing `<p:embeddedFontLst>` between `<p:notesSz>` and `<p:defaultTextStyle>`).
+    Pure Office-safe/system decks incur zero embedding overhead; missing `fontTools`
+    or offline cache misses degrade with a non-blocking warning. `--draft` and
+    `--publish-draft` bind both `--font-embed` and the embedded-font fingerprint,
+    and `pptx_delivery_check.py` validates EOT headers, relationships, and XML order.
+  - Preview mounting: `pptx_preview.py` and `visual_review.py` mount the external
+    cache via a temporary `FONTCONFIG_FILE` overlay (mapping standalone `Medium`
+    families back to variable faces); `svg_editor/server.py` serves verified cached
+    OFL files read-only at `/fonts/<filename>` for browser preview without modifying
+    saved SVGs.
 - Multiline text export modes:
   - Default: one editable frame retains authored breaks and disables PowerPoint wrapping. An ordinary generated frame uses PowerPoint's native resize-shape-to-fit-text behavior, so deleting a retained break expands the frame instead of leaving text outside it; imported exact frames and structured multiline placeholder carriers retain fixed-size behavior.
   - `--reflow-text`: eligible same-size lines become flowing prose that PowerPoint may rewrap; a font-size change, list marker, or accepted larger gap remains a paragraph boundary. Legacy `--merge-paragraphs` aliases this mode.
@@ -1937,7 +1962,9 @@ Footer and page-number markers or footer, source and footnote IDs identify
 
 `warning_summary` groups introduced warnings by `rule` and `repair_kind`.
 Each group reports `count` (including repeats), `sample` (first message) and
-`files` (unique SVG basenames, `project/filename` under `--all`). Counts sum to
+`files` (unique SVG basenames, `project/filename` under `--all`);
+`backdrop_contrast` groups also carry `advisory: true` and `page_count` while
+aggregating shared backdrop and foreground style advisories. Counts sum to
 `warning_count`. Project-level warnings add no files (`files: []` for
 project-only groups).
 

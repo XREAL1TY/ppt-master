@@ -24,11 +24,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 from compact_svg_styles import mechanical_style_patch
+from font_resolver import resolve_font_face
 from native_payloads import NativePayloadError, hydrate_native_payload_refs
 from pptx_to_svg.preset_shorthand import is_preset_shorthand, reject_preset_shorthands
 from pptx_workspace import (
@@ -47,6 +48,7 @@ from project_management.spec_blocks import (
     split_spec_blocks,
     template_spec_paths as _template_spec_paths,
 )
+from resource_paths import decode_data_uri_payload, is_data_uri
 from slide_roster import discover_slide_svgs
 from svg_authoring_contract import canonical_authoring_errors
 from svg_authoring_view import (
@@ -72,6 +74,8 @@ from svg_xml import (
     diagram_stubs,
     mermaid_stubs,
     is_svg_element,
+    parse_svg_source,
+    read_svg_root,
 )
 from text_measure import FRAME_ASCENT_EM, FRAME_DESCENT_EM, VISUAL_DESCENT_EM, cjk_orphan_length
 from typography_summary import format_typography, summarize_svg_typography
@@ -1405,6 +1409,7 @@ class SVGQualityChecker:
     ):
         self.template_mode = template_mode
         self._image_pixel_sizes: Dict[Path, Tuple[float, float]] = {}
+        self._raster_cache = backdrop_contrast.RasterCache()
         self.scan_banner = True
         self.quick_generate = quick_generate
         self.canonical_authoring = canonical_authoring
@@ -1496,7 +1501,7 @@ class SVGQualityChecker:
         if path in self._prototype_root_cache:
             return self._prototype_root_cache[path]
         try:
-            root = ET.parse(path).getroot()
+            root = read_svg_root(path)
             hydrate_native_payload_refs(root, path)
         except (OSError, ET.ParseError, NativePayloadError):
             root = None
@@ -1546,12 +1551,11 @@ class SVGQualityChecker:
         try:
             source_bytes = svg_path.read_bytes()
             result['source_sha256'] = hashlib.sha256(source_bytes).hexdigest()
-            content = source_bytes.decode('utf-8')
 
             # 0. Parse XML once — every other check assumes the file is valid
             # XML. Bail early on failure so the regex-based checks below don't
             # produce misleading errors on a broken document.
-            root = self._parse_xml_root(content, result)
+            root, content = self._parse_xml_source(source_bytes, result)
             if root is not None:
                 self._check_canonical_authoring(root, result, source_bytes)
                 try:
@@ -1937,8 +1941,7 @@ class SVGQualityChecker:
         try:
             source_bytes = svg_path.read_bytes()
             result['source_sha256'] = hashlib.sha256(source_bytes).hexdigest()
-            content = source_bytes.decode('utf-8')
-            root = self._parse_xml_root(content, result)
+            root, _ = self._parse_xml_source(source_bytes, result)
             if root is not None:
                 self._check_authoring_stubs(root, result)
                 self._check_icon_placeholders(root, svg_path, result)
@@ -2928,7 +2931,7 @@ class SVGQualityChecker:
             else:
                 result['warnings'].append(f"{message} (advisory)")
 
-    def _parse_xml_root(self, content: str, result: Dict) -> ET.Element | None:
+    def _parse_xml_source(self, source: bytes, result: Dict) -> tuple[ET.Element | None, str]:
         """Parse the SVG content as well-formed XML.
 
         SVG is strict XML.  AI-generated decks frequently produce content that
@@ -2938,11 +2941,13 @@ class SVGQualityChecker:
         cannot be exported to PPTX, so we surface them here as a hard error
         before any downstream check looks at them.
 
-        Returns the parsed root when the document is well-formed; otherwise
-        appends an error and returns None.
+        Return the root and source text, or record an error for the page.
         """
         try:
-            return ET.fromstring(content)
+            return parse_svg_source(source)
+        except (LookupError, ValueError) as exc:
+            result['errors'].append(f"Invalid XML encoding: {exc}")
+            return None, ''
         except ET.ParseError as e:
             result['errors'].append(
                 f"Invalid XML: {e} — SVG must be well-formed XML. "
@@ -2950,7 +2955,7 @@ class SVGQualityChecker:
                 f"escape XML reserved chars as &amp; &lt; &gt; &quot; &apos; "
                 f"(see references/shared-standards-core.md §1)."
             )
-            return None
+            return None, ''
 
     def _check_viewbox(
         self,
@@ -3043,13 +3048,15 @@ class SVGQualityChecker:
                 'frames or media'
             )
             return
-        _working_root, _parent_by_id, images = self._visible_image_elements(root)
+        working_root, parents, images = self._visible_image_elements(root)
         for image in images:
+            shared = not self.template_mode and self._has_background_role(image, parents, working_root)
             result['errors'].extend(
                 _project_image_errors(
                     image,
                     svg_path.parent,
                     allow_template_placeholders=self.template_mode,
+                    source_loader=self._raster_cache.load_source if shared else None,
                 )
             )
 
@@ -3432,7 +3439,7 @@ class SVGQualityChecker:
 
         for image in images:
             href = image.get('href') or image.get(f'{{{XLINK_NS}}}href') or ''
-            if href.startswith('data:'):
+            if is_data_uri(href):
                 filenames.add('(embedded)')
             elif href:
                 path_name = Path(unquote(urlsplit(href).path)).name
@@ -3530,17 +3537,15 @@ class SVGQualityChecker:
         for font_family in font_matches:
             if not warned_unsafe:
                 unsafe = [
-                    f"{role}={family}"
+                    f"{role}={family} [{resolve_font_face(family).availability}]"
                     for role, family in _unsafe_exported_font_faces(font_family).items()
                 ]
                 if unsafe:
                     result['warnings'].append(
                         "Font stack exports non-PPT-safe typeface(s) to PPTX "
-                        f"({', '.join(unsafe)}): {font_family} — missing faces "
-                        "substitute to wider OS fallback fonts (e.g. Verdana) "
-                        "and cause unexpected line wraps; use Windows PPT-safe "
-                        "faces (Arial, Segoe UI, Calibri, Cambria, Georgia, "
-                        "Microsoft YaHei, SimSun) unless target-installed"
+                        f"({', '.join(unsafe)}): {font_family} — verify availability "
+                        "on the target device. Missing fonts can cause substitution "
+                        "and unexpected line wraps."
                     )
                     warned_unsafe = True
             if not warned_redundant and _redundant_font_stack_faces is not None:
@@ -6799,9 +6804,7 @@ class SVGQualityChecker:
 
     def _check_image_references(self, root: ET.Element, svg_path: Path, result: Dict):
         """Check image file existence, clipped-meet stretch fidelity, and rendered resolution."""
-        import base64
         import io
-        from urllib.parse import unquote_to_bytes
 
         svg_dir = svg_path.parent
         working_root, parent_by_id, images = self._visible_image_elements(root)
@@ -6823,6 +6826,11 @@ class SVGQualityChecker:
             image_elem: ET.Element,
             href_val: str,
         ) -> tuple[float, float, int | None] | None:
+            if not self.template_mode and self._has_background_role(image_elem, parent_by_id, working_root):
+                entry = self._raster_cache.raster(image_elem, svg_dir)
+                if entry is not None:
+                    size = None if is_data_uri(href_val) else len(entry.source.img_data)
+                    return float(entry.rgba.width), float(entry.rgba.height), size
             if _load_project_image_source is not None and _dml_read_image_size is not None:
                 try:
                     source = _load_project_image_source(image_elem, svg_dir)
@@ -6833,20 +6841,16 @@ class SVGQualityChecker:
                     if dim_w is not None and dim_h is not None and dim_w > 0 and dim_h > 0:
                         raster_bytes = (
                             len(source.img_data)
-                            if source.is_raster and not href_val.startswith('data:') else None
+                            if source.is_raster and not is_data_uri(href_val) else None
                         )
                         return float(dim_w), float(dim_h), raster_bytes
             from PIL import Image as PILImage, ImageOps
 
-            if href_val.startswith('data:'):
+            if is_data_uri(href_val):
                 header, sep, payload = href_val.partition(',')
                 if not sep:
                     return None
-                is_b64 = any(
-                    part.strip().lower() == 'base64'
-                    for part in header.split(';')[1:]
-                )
-                raw_bytes = base64.b64decode(payload) if is_b64 else unquote_to_bytes(payload)
+                raw_bytes = decode_data_uri_payload(header, payload)
                 with PILImage.open(io.BytesIO(raw_bytes)) as img:
                     actual_w, actual_h = ImageOps.exif_transpose(img).size
                 return float(actual_w), float(actual_h), None
@@ -6864,10 +6868,10 @@ class SVGQualityChecker:
             href = image.get('href') or image.get(f'{{{XLINK_NS}}}href')
             if not href:
                 continue
-            is_data_uri = href.startswith('data:')
-            if not is_data_uri and self.template_mode and '{{' in href and '}}' in href:
+            inline = is_data_uri(href)
+            if not inline and self.template_mode and '{{' in href and '}}' in href:
                 continue
-            if not is_data_uri and _resolve_external_image_reference is None:
+            if not inline and _resolve_external_image_reference is None:
                 if not warned_missing_resolver:
                     result['warnings'].append(
                         "Detected image references, but shared image resolver could not be imported; "
@@ -9135,12 +9139,8 @@ class SVGQualityChecker:
                     self._prototype_drift_allowances()
                 )
                 try:
-                    content = svg_path.read_text(encoding='utf-8')
-                except OSError:
-                    continue
-                try:
-                    root = ET.fromstring(content)
-                except ET.ParseError:
+                    root = read_svg_root(svg_path)
+                except (OSError, ET.ParseError):
                     continue
                 self._undeclared_size_occurrences.update(
                     self._count_undeclared_size_occurrences(
@@ -9505,7 +9505,7 @@ class SVGQualityChecker:
         root: ET.Element,
         result: Dict,
     ) -> None:
-        """Emit advisory warnings when text or icons have low contrast over a deterministic solid background."""
+        """Review text and icon contrast over deterministic solid, gradient and raster grounds."""
         vb_raw = (root.get('viewBox') or '').strip()
         vb_parts = re.split(r'[\s,]+', vb_raw)
         if len(vb_parts) != 4:
@@ -9522,7 +9522,6 @@ class SVGQualityChecker:
         raw_defs, dup_defs = _direct_defs_index(root)
         usable_defs = {k: v for k, v in raw_defs.items() if k not in dup_defs}
         svg_dir = Path(result['path']).parent if result.get('path') else None
-        raster_cache: Dict = {}
         skip_containers = {
             'defs', 'clipPath', 'mask', 'filter', 'pattern', 'symbol',
             'metadata', 'title', 'desc', 'style', 'marker',
@@ -9566,19 +9565,19 @@ class SVGQualityChecker:
             index: int,
             px: float,
             py: float,
-        ) -> Tuple[Tuple[int, int, int] | None, bool]:
+        ) -> backdrop_contrast.Sample:
             for idx in range(index, -1, -1):
                 contains, (x1, y1, x2, y2), painter = layers[idx]
                 if not (x1 <= px <= x2 and y1 <= py <= y2 and (contains is None or contains(px, py))):
                     continue
                 if painter is None:
-                    return None, False
+                    return None, None
                 if isinstance(painter, tuple):
-                    return painter, False
+                    return painter, None
                 return painter(px, py, lambda i=idx - 1: _resolve_layer(i, px, py))
-            return None, False
+            return None, None
 
-        def _bg_at_point(px: float, py: float) -> Tuple[Tuple[int, int, int] | None, bool]:
+        def _bg_at_point(px: float, py: float) -> backdrop_contrast.Sample:
             return _resolve_layer(len(layers) - 1, px, py)
 
         def _make_translucent_solid(
@@ -9586,10 +9585,10 @@ class SVGQualityChecker:
             alpha: float,
         ):
             def _sample(_px: float, _py: float, resolve_below):
-                below, is_bd = resolve_below()
+                below, source = resolve_below()
                 return (
-                    (backdrop_contrast.blend_rgb(color, below, alpha), is_bd)
-                    if below is not None else (None, False)
+                    (backdrop_contrast.blend_rgb(color, below, alpha), source)
+                    if below is not None else (None, None)
                 )
             return _sample
 
@@ -9603,15 +9602,30 @@ class SVGQualityChecker:
             except ValueError:
                 return 1.0
 
-        def _blend(fg: Tuple[int, int, int], bg: Tuple[int, int, int], alpha: float) -> Tuple[int, int, int]:
-            return (
-                int(round(alpha * fg[0] + (1.0 - alpha) * bg[0])),
-                int(round(alpha * fg[1] + (1.0 - alpha) * bg[1])),
-                int(round(alpha * fg[2] + (1.0 - alpha) * bg[2])),
-            )
-
         def _rgb_hex(rgb: Tuple[int, int, int]) -> str:
             return f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+
+        def _check_pair(
+            elem: ET.Element, fg: backdrop_contrast.RGB | None, alpha: float,
+            bg: backdrop_contrast.RGB, source: str | None,
+            min_ratio: float, text: str = '', size: float | None = None,
+        ) -> None:
+            nonlocal warnings_added
+            if fg is None or alpha < 0.35:
+                return
+            effective = backdrop_contrast.blend_rgb(fg, bg, alpha) if alpha < 0.99 else fg
+            ratio = self._wcag_contrast_ratio(effective, bg)
+            kind = 'text' if text else 'icon'
+            key = (kind, _rgb_hex(effective), _rgb_hex(bg))
+            if round(ratio, 2) >= min_ratio or key in reported_pairs:
+                return
+            reported_pairs.add(key)
+            warnings_added += 1
+            diagnostics.contrast_issue(
+                result, elem, kind=kind, text=text, size=size, source=source,
+                foreground=_rgb_hex(fg), alpha=alpha, effective=_rgb_hex(effective),
+                background=_rgb_hex(bg), ratio=ratio, minimum=min_ratio,
+            )
 
         def _walk(
             elem: ET.Element,
@@ -9621,7 +9635,7 @@ class SVGQualityChecker:
             in_special: bool,
             parent_bounds: Tuple[float, float, float, float] | None,
         ) -> None:
-            nonlocal warnings_added, checked_samples, skipped_unknown_bg
+            nonlocal checked_samples, skipped_unknown_bg
             tag = _local_name(elem)
             if tag in skip_containers:
                 return
@@ -9713,7 +9727,7 @@ class SVGQualityChecker:
                         and self._has_background_role(elem, parent_by_id, root)
                     ):
                         img_sampler = backdrop_contrast.build_raster_backdrop_sampler(
-                            elem, box, eff_op, svg_dir, raster_cache,
+                            elem, box, eff_op, svg_dir, self._raster_cache,
                         )
                         layers.append((None, box, img_sampler))
                     else:
@@ -9794,7 +9808,7 @@ class SVGQualityChecker:
                 uh = _parse_float(elem.get('height'), size)
                 if ux is None or uy is None or not uw or not uh:
                     return
-                bg, is_bd = _bg_at_point(ux + ntx + uw / 2.0, uy + nty + uh / 2.0)
+                bg, source = _bg_at_point(ux + ntx + uw / 2.0, uy + nty + uh / 2.0)
                 if bg is None:
                     skipped_unknown_bg += 1
                     return
@@ -9802,20 +9816,7 @@ class SVGQualityChecker:
                 fill_raw = inline.get('fill') or elem.get('fill') or _effective_presentation_value(elem, 'fill', parent_by_id)
                 fill_op_raw = inline.get('fill-opacity') or elem.get('fill-opacity')
                 fg, alpha = self._resolve_solid_rgb_and_alpha(fill_raw, fill_op_raw, eff_op)
-                if fg is None or alpha < 0.35:
-                    return
-                eff_fg = _blend(fg, bg, alpha) if alpha < 0.99 else fg
-                ratio = self._wcag_contrast_ratio(eff_fg, bg)
-                if round(ratio, 2) < 3.0:
-                    key = ('icon', _rgb_hex(eff_fg), _rgb_hex(bg))
-                    if key not in reported_pairs:
-                        reported_pairs.add(key)
-                        warnings_added += 1
-                        surface = 'backdrop' if is_bd else 'solid background'
-                        result['warnings'].append(
-                            f"Low contrast on {surface} for icon {elem.get('data-icon')}: "
-                            f"fg {_rgb_hex(eff_fg)} on bg {_rgb_hex(bg)} ({ratio:.2f}:1 < 3.0:1)"
-                        )
+                _check_pair(elem, fg, alpha, bg, source, 3.0)
                 return
 
             if tag == 'text':
@@ -9830,12 +9831,11 @@ class SVGQualityChecker:
                 fs = _parse_float(fs_raw, 16.0)
                 if tx_pos is None or ty_pos is None or not fs or fs <= 0:
                     return
-                bg, is_bd = _bg_at_point(tx_pos + ntx, ty_pos + nty - 0.35 * fs)
+                bg, source = _bg_at_point(tx_pos + ntx, ty_pos + nty - 0.35 * fs)
                 if bg is None:
                     skipped_unknown_bg += 1
                     return
                 checked_samples += 1
-                surface = 'backdrop' if is_bd else 'solid background'
                 fw_raw = (_effective_presentation_value(elem, 'font-weight', parent_by_id) or 'normal').strip().lower()
                 is_bold = fw_raw == 'bold' or (fw_raw.isdigit() and int(fw_raw) >= 600)
                 min_ratio = 3.0 if (fs >= 24.0 or (is_bold and fs >= 18.66)) else 4.5
@@ -9862,20 +9862,7 @@ class SVGQualityChecker:
                     fill_raw = _effective_presentation_value(elem, 'fill', parent_by_id) or '#000000'
                     fill_op_raw = _effective_presentation_value(elem, 'fill-opacity', parent_by_id)
                     fg, alpha = self._resolve_solid_rgb_and_alpha(fill_raw, fill_op_raw, eff_op)
-                    if fg is not None and alpha >= 0.35:
-                        eff_fg = _blend(fg, bg, alpha) if alpha < 0.99 else fg
-                        ratio = self._wcag_contrast_ratio(eff_fg, bg)
-                        if round(ratio, 2) < min_ratio:
-                            key = ('text', _rgb_hex(eff_fg), _rgb_hex(bg))
-                            if key not in reported_pairs:
-                                reported_pairs.add(key)
-                                warnings_added += 1
-                                snippet = text_content[:24] + ('…' if len(text_content) > 24 else '')
-                                result['warnings'].append(
-                                    f"Low contrast on {surface} for text \"{snippet}\" "
-                                    f"({fs:g}px): fg {_rgb_hex(eff_fg)} on bg {_rgb_hex(bg)} "
-                                    f"({ratio:.2f}:1 < {min_ratio:.1f}:1)"
-                                )
+                    _check_pair(elem, fg, alpha, bg, source, min_ratio, text_content, fs)
                 for child in elem.iter():
                     if child is elem or _local_name(child) != 'tspan' or warnings_added >= 5:
                         continue
@@ -9899,20 +9886,7 @@ class SVGQualityChecker:
                     c_fill = _effective_presentation_value(child, 'fill', parent_by_id)
                     c_op = _effective_presentation_value(child, 'fill-opacity', parent_by_id)
                     c_fg, c_alpha = self._resolve_solid_rgb_and_alpha(c_fill, c_op, eff_op)
-                    if c_fg is not None and c_alpha >= 0.35:
-                        eff_cfg = _blend(c_fg, bg, c_alpha) if c_alpha < 0.99 else c_fg
-                        c_ratio = self._wcag_contrast_ratio(eff_cfg, bg)
-                        if round(c_ratio, 2) < c_min:
-                            key = ('text', _rgb_hex(eff_cfg), _rgb_hex(bg))
-                            if key not in reported_pairs:
-                                reported_pairs.add(key)
-                                warnings_added += 1
-                                snippet = child_text[:24] + ('…' if len(child_text) > 24 else '')
-                                result['warnings'].append(
-                                    f"Low contrast on {surface} for text \"{snippet}\" "
-                                    f"({c_fs:g}px): fg {_rgb_hex(eff_cfg)} on bg {_rgb_hex(bg)} "
-                                    f"({c_ratio:.2f}:1 < {c_min:.1f}:1)"
-                                )
+                    _check_pair(child, c_fg, c_alpha, bg, source, c_min, child_text, c_fs)
                 return
 
             for child in elem:
@@ -10356,7 +10330,7 @@ class SVGQualityChecker:
             ):
                 for svg_file in svg_files:
                     try:
-                        root = ET.parse(svg_file).getroot()
+                        root = read_svg_root(svg_file)
                         first_canvas = parse_project_viewbox(
                             root.get('viewBox'),
                             context=f"{svg_file.name} root viewBox",
@@ -10580,7 +10554,7 @@ class SVGQualityChecker:
         has_metadata = False
         for svg_path in svg_files:
             try:
-                root = ET.parse(svg_path).getroot()
+                root = read_svg_root(svg_path)
             except (OSError, ET.ParseError):
                 continue
             if any(
@@ -10911,7 +10885,7 @@ class SVGQualityChecker:
     def _layout_contract_fingerprint(svg_path: Path):
         """Id-insensitive static contract: layout-layer XML + placeholder slots."""
         try:
-            root = ET.parse(str(svg_path)).getroot()
+            root = read_svg_root(svg_path)
         except (OSError, ET.ParseError):
             return None
         layout_parts = []
@@ -11323,7 +11297,7 @@ class SVGQualityChecker:
         placements: Dict[str, List[_ImagePlacement]] = defaultdict(list)
         for svg_path in discover_slide_svgs(svg_dir):
             try:
-                root = ET.parse(svg_path).getroot()
+                root = read_svg_root(svg_path)
             except (OSError, ET.ParseError):
                 continue
             references: _ImageReferences = defaultdict(set)
@@ -12296,7 +12270,7 @@ class SVGQualityChecker:
             legacy_structure_detected = False
             for svg_file in svg_files:
                 try:
-                    root = ET.parse(svg_file).getroot()
+                    root = read_svg_root(svg_file)
                 except (OSError, ET.ParseError):
                     continue
                 if not root.get('data-pptx-master'):
@@ -12435,7 +12409,7 @@ class SVGQualityChecker:
                 continue  # extension pages or stems with no convention
             try:
                 content = svg_file.read_text(encoding='utf-8')
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 continue
             for placeholder in expected:
                 if placeholder not in content:
@@ -12670,7 +12644,7 @@ class SVGQualityChecker:
 
         print()
 
-    def print_summary(self):
+    def print_summary(self, *, all_dir: str | None = None) -> None:
         """Print check summary"""
         self._apply_aggregated_issue_counts()
 
@@ -12699,6 +12673,9 @@ class SVGQualityChecker:
             f"  [ERROR] Files with errors: {file_errors} ({self._percentage(file_errors)}%){err_suffix}")
 
         self._print_provenance_category_summary()
+        for group in diagnostics.warning_summary(self.results, all_dir=all_dir):
+            if group.get('page_count', 0) > 1:
+                print(f"  [{group['rule']}] {group['sample']}")
         print(format_typography(summarize_svg_typography(self._typography)))
         self._print_carrier_receipt_summary()
 

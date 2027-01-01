@@ -28,10 +28,14 @@ import sys
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from xml.etree import ElementTree as ET
+
+from PIL import Image
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -42,6 +46,7 @@ from console_encoding import configure_utf8_stdio  # noqa: E402
 configure_utf8_stdio()
 
 from contact_sheet import build_contact_sheet  # noqa: E402
+from font_assets import fontconfig_env  # noqa: E402
 from pptx_delivery.pdf import load_pymupdf  # noqa: E402
 from pptx_ooxml.ooxml import (  # noqa: E402
     NS,
@@ -162,7 +167,9 @@ def _needs_libreofficekit(soffice: str) -> bool:
     return False
 
 
-def _convert(soffice: str, pptx: Path, work: Path, fmt: str) -> Path:
+def _convert(
+    soffice: str, pptx: Path, work: Path, fmt: str, *, fonts: dict[str, str] | None = None,
+) -> Path:
     """Require a fresh result even when LibreOffice reports success without a file."""
     path = work / f"{pptx.stem}.{fmt}"
     if _needs_libreofficekit(soffice):
@@ -173,7 +180,10 @@ def _convert(soffice: str, pptx: Path, work: Path, fmt: str) -> Path:
             soffice, "--headless", f"-env:UserInstallation={(work / 'profile').as_uri()}",
             "--convert-to", fmt, "--outdir", str(work), str(pptx),
         ]
-    _run(command, env=_libreoffice_env(work))
+    env = _libreoffice_env(work)
+    if fonts:
+        env = {**(env or fonts), "FONTCONFIG_FILE": fonts["FONTCONFIG_FILE"]}
+    _run(command, env=env)
     if not path.is_file() or not path.stat().st_size:
         raise RuntimeError(f"LibreOffice produced no {fmt.upper()}. Check that {pptx} opens in Impress.")
     return path
@@ -196,11 +206,45 @@ def _cleanup_work(work: Path) -> None:
             time.sleep(0.1)
 
 
-def _render_pngs(pdf: Path, dpi: int, engine: ModuleType | None) -> list[Path]:
+def _encode_ppm(ppm: Path, dpi: int) -> None:
+    """Keep Poppler's RGB samples and resolution, using fast lossless PNG compression."""
+    try:
+        with Image.open(ppm, formats=["PPM"]) as image:
+            # Poppler truncates PNG resolution to whole pixels per metre.
+            resolution = int(dpi / 0.0254) * 0.0254
+            image.save(ppm.with_suffix(".png"), compress_level=1, dpi=(resolution, resolution))
+    finally:
+        ppm.unlink(missing_ok=True)
+
+
+def _render_pngs(
+    pdf: Path, dpi: int, engine: ModuleType | None, *, fonts: dict[str, str] | None = None,
+) -> list[Path]:
     """Rasterize in a fresh directory so previous runs cannot add stale pages."""
     pdftoppm = shutil.which("pdftoppm")
     if pdftoppm:
-        _run([pdftoppm, "-png", "-r", str(dpi), str(pdf), str(pdf.parent / "slide")])
+        run = partial(_run, env=fonts) if fonts else _run
+        command = [pdftoppm, "-r", str(dpi)]
+        if engine is None:
+            # Poppler can enumerate the pages itself when PyMuPDF is unavailable.
+            run([*command, str(pdf), str(pdf.parent / "slide")])
+            for ppm in pdf.parent.glob("slide-*.ppm"):
+                _encode_ppm(ppm, dpi)
+        else:
+            with engine.open(str(pdf)) as doc:
+                pages = len(doc)
+
+            def render_page(index: int) -> None:
+                stem = pdf.parent / f"slide-{index:02d}"
+                run([*command, "-f", str(index), "-l", str(index), "-singlefile", str(pdf), str(stem)])
+                ppm = stem.with_suffix(".ppm")
+                if not ppm.is_file():
+                    raise RuntimeError(f"pdftoppm produced no image for page {index} of {pages}. Check the PDF.")
+                _encode_ppm(ppm, dpi)
+
+            # Bound temporary storage to two pages, even for long presentations.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                list(pool.map(render_page, range(1, pages + 1)))
     elif engine is not None:
         with engine.open(str(pdf)) as doc:
             for i, page in enumerate(doc, 1):
@@ -287,7 +331,15 @@ def _render_reference(svg: Path, png: Path) -> None:
             )
         if not ready:
             raise ValueError("Could not prepare SVG assets")
-        render_svg(candidate, png, "#FFFFFF", 1.0)
+        with fontconfig_env() as env:
+            if env.get("FONTCONFIG_FILE") == os.environ.get("FONTCONFIG_FILE"):
+                render_svg(candidate, png, "#FFFFFF", 1.0)
+                return
+            # Initialize rsvg-convert or CairoSVG with the overlay before loading Fontconfig.
+            _run([
+                sys.executable, str(_SCRIPTS_DIR / "svg_draft.py"), "preview", str(candidate),
+                "-o", str(png), "--bg", "#FFFFFF", "--scale", "1",
+            ], env=env)
 
 
 def _chartex_preview(pptx: Path, out: Path, png_dir: Path, targets: list[Path], *, draft: bool) -> dict:
@@ -398,13 +450,15 @@ def _preview(args: argparse.Namespace, engine: ModuleType | None) -> dict:
     work = Path(tempfile.mkdtemp(prefix=".pptx-preview-", dir=pdf.parent))
     try:
         (work / "profile").mkdir()
-        rendered = _convert(soffice, pptx, work, "pdf")
-        toc_entries = 0
-        if not args.no_pdf_toc and engine is not None:
-            toc_entries = _add_bookmarks(pptx, rendered, engine)
-        if odp is not None:
-            impress = _convert(soffice, pptx, work, "odp")
-        images = _render_pngs(rendered, args.dpi, engine)
+        with fontconfig_env() as env:
+            fonts = env if env.get("FONTCONFIG_FILE") != os.environ.get("FONTCONFIG_FILE") else None
+            rendered = _convert(soffice, pptx, work, "pdf", fonts=fonts)
+            toc_entries = 0
+            if not args.no_pdf_toc and engine is not None:
+                toc_entries = _add_bookmarks(pptx, rendered, engine)
+            if odp is not None:
+                impress = _convert(soffice, pptx, work, "odp", fonts=fonts)
+            images = _render_pngs(rendered, args.dpi, engine, fonts=fonts)
         if toc_entries and len(images) != toc_entries:
             raise RuntimeError(
                 f"PNG count {len(images)} differs from PDF page count {toc_entries}. Check the rasterizer."

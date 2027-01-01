@@ -43,7 +43,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from console_encoding import configure_utf8_stdio  # noqa: E402
-from _batch import run_path_batch  # noqa: E402
+from _batch import checked_asset_dir, run_path_batch  # noqa: E402
 from _conversion_profile import write_conversion_profile_best_effort  # noqa: E402
 from _markdown_text import escape_markdown_text  # noqa: E402
 from _omml_latex import _local_name, _omml_to_latex  # noqa: E402
@@ -52,7 +52,11 @@ from pptx_ooxml.diagram_read import (  # noqa: E402
     read_smartart_diagrams,
     smartart_to_markdown,
 )
-from pptx_ooxml.ooxml import _remove_author_hidden_shapes, _shape_identity  # noqa: E402
+from pptx_ooxml.ooxml import (  # noqa: E402
+    _parse_slide_refs,
+    _remove_author_hidden_shapes,
+    _shape_identity,
+)
 
 configure_utf8_stdio()
 
@@ -1370,32 +1374,40 @@ def convert_presentation_to_markdown(
     else:
         out_file = input_file.with_suffix(".md")
 
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    asset_dir = out_file.parent / f"{out_file.stem}_files"
-    _reset_generated_asset_dir(asset_dir)
-
+    asset_dir = checked_asset_dir(out_file, [input_file])
     presentation = Presentation(str(input_file))
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    _reset_generated_asset_dir(asset_dir)
     conversion_warnings: list[str] = []
+    # Keep hidden content excluded even if the SmartArt package scan fails.
+    hidden_ids_by_slide: dict[int, set[str]] = {}
+    for slide_index, slide in enumerate(presentation.slides, 1):
+        hidden_shapes = _remove_author_hidden_shapes(slide._element)
+        hidden_ids_by_slide[slide_index] = {
+            node_id for shape in hidden_shapes
+            for node in shape.iter(f"{{{PRESENTATIONML_NS}}}cNvPr")
+            if (node_id := node.get("id"))
+        }
+        for shape in hidden_shapes:
+            shape_id, shape_name = _shape_identity(shape, 0)
+            warning = (
+                f"Slide {slide_index}: excluded author-hidden shape "
+                f"{shape_name!r} (id={shape_id}) and its children"
+            )
+            conversion_warnings.append(warning)
+            print(f"[WARN] ppt_to_md: {warning}", file=sys.stderr)
+
     diagrams_by_slide: dict[int, list[dict[str, object]]] = {}
     diagram_scan_failures: dict[int, str] = {}
     try:
         with zipfile.ZipFile(input_file) as package:
-            for slide_index, slide in enumerate(presentation.slides, 1):
-                slide_part = str(slide.part.partname).lstrip("/")
-                hidden_shapes = _remove_author_hidden_shapes(slide._element)
-                hidden_ids = {
-                    node.get("id") for shape in hidden_shapes
-                    for node in shape.iter(f"{{{PRESENTATIONML_NS}}}cNvPr")
-                }
-                for shape in hidden_shapes:
-                    shape_id, shape_name = _shape_identity(shape, 0)
-                    warning = (
-                        f"Slide {slide_index}: excluded author-hidden shape "
-                        f"{shape_name!r} (id={shape_id}) and its children"
-                    )
-                    conversion_warnings.append(warning)
-                    print(f"[WARN] ppt_to_md: {warning}", file=sys.stderr)
+            # python-pptx renames parts in memory when accessing presentation.slides.
+            slide_parts = {ref.index: ref.part_name for ref in _parse_slide_refs(package)}
+            for slide_index, hidden_ids in hidden_ids_by_slide.items():
                 try:
+                    slide_part = slide_parts.get(slide_index)
+                    if slide_part is None:
+                        raise RuntimeError(f"Missing slide relationship for slide {slide_index}")
                     diagrams = [
                         item for item in read_smartart_diagrams(package, slide_part, slide_index)
                         if str(item.get("shape_id")) not in hidden_ids
@@ -1651,6 +1663,7 @@ Legacy .ppt is not parsed directly. Resave it as .pptx or export it to PDF first
         set(SUPPORTED_FORMATS),
         args.output,
         lambda source, output: bool(convert_presentation_to_markdown(str(source), str(output))),
+        reset_assets=True,
     )
 
 
