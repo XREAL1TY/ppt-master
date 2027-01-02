@@ -277,13 +277,21 @@ cd ppt-master
 uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt
 ```
 
+**Recommended fonts:** after the dependencies are installed, add the curated OFL-1.1 font families to your user font folder from the repository root (use `python` on Windows if `python3` is unavailable):
+
+```bash
+skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py install
+```
+
+**Why install fonts?** The command adds 18 curated OFL-1.1 open-source families (23 TTFs, including 3 true italics) to your user font folder without admin rights. Local SVG viewers, Live Preview and office apps can then use the same font files. This reduces font substitution and lets you type characters the fonts support beyond the embedded subset. Even if you skip installation, PPTX export automatically embeds lightweight EOT v2.1 subsets of the available catalog fonts you use. Run `skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py uninstall` to remove unchanged installed copies and keep the cache.
+
 To update later: `skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/update_repo.py`
 
 **Option 3: Download ZIP** (no Git required)
 
-[Download ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip), unzip, then `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt`. ZIP folders cannot `git pull`; to update, download the latest ZIP, carry your `.env`, `projects/`, and `skills/ppt-master/templates/local/` (if present) over to the new folder, and re-run the uv commands. If the full download is too large, grab the skill-only package `ppt-master-skill-*.zip` (~23 MB, fully functional skill files only) from the [Releases](https://github.com/XREAL1TY/ppt-master/releases) page instead. For a manual single-directory install into an agent's `skills/` folder, copy the inner `ppt-master/skills/ppt-master/` directory (not the outer archive root) — see [Getting Started](./docs/getting-started.md#manual-single-directory-skill-install).
+[Download ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip), unzip, then `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt` and run `skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py install`. ZIP folders cannot `git pull`; to update, download the latest ZIP, carry your `.env`, `projects/`, and `skills/ppt-master/templates/local/` (if present) over to the new folder, and re-run the uv commands and font install command. If the full download is too large, grab the skill-only package `ppt-master-skill-*.zip` (~23 MB, fully functional skill files only) from the [Releases](https://github.com/XREAL1TY/ppt-master/releases) page instead. For a manual single-directory install into an agent's `skills/` folder, copy the inner `ppt-master/skills/ppt-master/` directory (not the outer archive root) — see [Getting Started](./docs/getting-started.md#manual-single-directory-skill-install).
 
-> **Option 4 — Claude Code plugin**: `/plugin marketplace add XREAL1TY/ppt-master` then `/plugin install ppt-master@ppt-master`. Create the venv from the plugin install path (replace `*` with the installed version): `cd ~/.claude/plugins/cache/ppt-master/ppt-master/*/skills/ppt-master && uv venv .venv && uv pip install -r requirements.txt`. After plugin update, `.venv` is lost — re-run.
+> **Option 4 — Claude Code plugin**: `/plugin marketplace add XREAL1TY/ppt-master` then `/plugin install ppt-master@ppt-master`. Create the venv from the plugin install path (replace `*` with the installed version): `cd ~/.claude/plugins/cache/ppt-master/ppt-master/*/skills/ppt-master && uv venv .venv && uv pip install -r requirements.txt`. After plugin update, `.venv` is lost — re-run. Then run `./.venv/bin/python3 scripts/font_assets.py install` for the recommended fonts.
 
 #### Updating Later
 
@@ -301,6 +309,7 @@ ZIP folders do not include Git history, so they cannot run `git pull`. To update
 
 ```bash
 uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt
+skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py install
 ```
 
 ### 4. Create
@@ -328,6 +337,8 @@ You: Make a 5-slide deck from projects/q3-report/sources/report.pdf. Confirm my 
 ```
 
 > **Output** — Find your editable DrawingML deck in `exports/<name>_<timestamp>.pptx`. Guided Mode also runs a separate preview step for `svg_final/`. Charts and tables ship as editable shapes by default. Pass `--native-charts-and-tables` for data-backed PowerPoint Chart / Table objects with **Edit Data** and the filename suffix `_native_charts_tables.pptx` (delivery verification automatically reconciles source data, OOXML caches, and embedded Excel workbooks). Formulas compile to editable OMML for PowerPoint 2010+. See the [FAQ](./docs/faq.md) for backups, notes, animations, narration, and compatibility.
+
+> **Fonts across devices (since v8.6.0)** — PPT Master can choose from a curated collection of open-source OFL fonts. By default, it embeds a subset of each available catalog font containing the characters used in the deck. We recommend Microsoft PowerPoint for presenting. Other office apps and online viewers may substitute fonts. For extensive edits on another computer, install the fonts there or export with `--font-embed editable` or `--font-embed full`. See the [font compatibility FAQ](./docs/faq.md#q-how-do-fonts-work-across-devices).
 
 > **Already have a design in mind?** Supply a PPTX, PDF, or static image and say “Use this only for style and layout. Build the deck from my spreadsheet.” To preserve an existing PowerPoint design, say “Fill this PPTX with the new content” (unchanged slides stay byte-for-byte intact). For repeated use, ask for a reusable template. See the [FAQ](./docs/faq.md).
 

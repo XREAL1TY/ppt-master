@@ -70,7 +70,7 @@ PPT Master 可以在任何能读取文件和执行命令、支持 Agent 的 AI �
 | 安装方式 | 更新方式 |
 |---|---|
 | Git clone | 在 `ppt-master` 目录运行 `python3 skills/ppt-master/scripts/update_repo.py` |
-| Download ZIP | 重新下载最新版 ZIP，解压到新目录；把旧目录里的 `.env`、`projects/` 和 `skills/ppt-master/templates/local/`（如存在）复制到相同位置；再运行 `pip install -r requirements.txt` |
+| Download ZIP | 重新下载最新版 ZIP，解压到新目录，把旧目录里的 `.env`、`projects/` 和 `skills/ppt-master/templates/local/`（如存在）复制到相同位置，再运行[安装依赖和推荐字体的命令](./getting-started.md#配置安装目录与工作目录)。 |
 | Skill marketplace | 用对应的 marketplace / skills 工具重新安装或更新 |
 
 长期使用建议用 Git clone。ZIP 适合快速体验，但没有 Git 历史，不能自动 `git pull`。
@@ -90,7 +90,12 @@ python3 skills/ppt-master/scripts/update_repo.py
 - **Marketplace CLI**：`npx skills add hugohe3/ppt-master`，或 Claude Code 里的 `/plugin install`，都只拉取 skill 文件（见 [README 的「3. 配置项目」一节](../../README_CN.md#3-配置项目)）。
 - **手动下载**：到 [Releases](https://github.com/hugohe3/ppt-master/releases) 页面下载 `ppt-master-skill-*.zip`——只含 skill 文件（约 23 MB），无需 clone 完整仓库。使用系统自带工具解压后，将内层的 `ppt-master/skills/ppt-master/` 目录（直接包含 `SKILL.md`）复制到 Agent 的 `skills/` 目录，不要直接放最外层的 `ppt-master/` 目录。
 
-两种 skill-only 方式装好后，找到同时包含 `SKILL.md` 与 `requirements.txt` 的 skill 安装目录，再运行 `python3 -m pip install -r "<installed-skill-dir>/requirements.txt"`，后处理脚本才能工作。
+任选一种方式后，将 `<installed-skill-dir>` 替换为同时包含 `SKILL.md` 和 `requirements.txt` 的目录，运行以下命令安装依赖和推荐字体。
+
+```bash
+python3 -m pip install -r "<installed-skill-dir>/requirements.txt"
+python3 "<installed-skill-dir>/scripts/font_assets.py" install
+```
 
 这两条路径都不带 `.git` 目录，`git describe` 查不到版本。已安装的版本记录在 skill 自身 `SKILL.md` frontmatter 的 `metadata.version` 字段里。
 
@@ -129,18 +134,20 @@ python3 -c "import pptx; import fitz; print('All core dependencies OK')"
 - **Windows 11 on ARM** 已安装原生 ARM64 Python，需要为 PPT Master 单独建一个标准 x64 Python 3.10–3.14 环境（见 [Windows 安装指南](./windows-installation.md#pip-install-编译源码包失败)）；
 - **希望隔离依赖**，不想改动全局 Python 环境。
 
-用标准 `venv` 创建环境并直接调用该环境里的 `python` 安装依赖（skill-only 安装请将 `requirements.txt` 换成 `"<installed-skill-dir>/requirements.txt"`）：
+在仓库根目录创建虚拟环境，再用该环境的 Python 安装依赖和推荐字体。仅安装技能时，请改用[快速入门](./getting-started.md#配置安装目录与工作目录)中的技能目录路径。字体安装在当前用户的字体目录，多个虚拟环境共用一份。
 
 ```bash
 # macOS / Linux
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python skills/ppt-master/scripts/font_assets.py install
 ```
 
 ```powershell
 # Windows (PowerShell)
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe skills/ppt-master/scripts/font_assets.py install
 ```
 
 使用前**不需要**先激活虚拟环境（桌面端和 CLI 都适用）。Agent 是通过命令调用脚本的，只要把虚拟环境解释器的**绝对路径**告诉 Agent（macOS/Linux 为 `<venv>/bin/python`，Windows 为 `<venv>\Scripts\python.exe`）即可——可以在对话开头说明，也可以写进工作目录的 `CLAUDE.md` / `AGENTS.md`（例如：「运行 PPT Master 脚本时一律使用 `/path/to/.venv/bin/python`」）。如果用 Git clone 并通过 `update_repo.py` 更新，也请用同一个虚拟环境的 `python` 执行，确保依赖同步仍落在该环境内。
@@ -186,6 +193,27 @@ PPT Master 采用**按题材分流的混合网络搜图**：
 可以。SVG 管线统一由项目转换器读取 `svg_output/` 并生成原生 DrawingML `.pptx`；文字、图形和颜色无需额外转换即可编辑，文件以时间戳命名保存至活动项目的 `exports/`。使用默认输出路径时，两种生成模式都会把作者源 `svg_output/` 镜像到 `backup/<timestamp>/svg_output/`，便于归档或基于该版重新导出 PPTX，无需再走 LLM。快速模式的备份可用于重建文件包，无法恢复未记录的设计决策。
 
 常规模式在第 7 步运行 `finalize_svg.py` 生成 `svg_final/` 预览。快速模式跳过这一步。两种模式都读取 `svg_output/` 导出原生 PPTX，并保留导出报告。预览可作为 SVG 图片手动插入。需要可编辑形状时请使用生成的 PPTX，PowerPoint 手工“转换为形状”不在支持范围。
+
+## Q: 字体跨设备使用时要注意什么？
+
+**为什么选用开源字体？** 从 v8.6.0 起，PPT Master 可按内容从精选 OFL 开源字库中选字。协作者可以安装同一套字体，默认只嵌入文稿用到的字符，文件也更小。
+
+**发给其他电脑，对方要装字体吗？** 用 Microsoft PowerPoint 放映原稿，通常无需另装已嵌入的字体。对于未嵌入的系统字体或品牌字体，请提前确认放映电脑上是否可用，尤其是离线会议室的电脑。
+
+**为什么放映正常，改字后却换了字体？** 新输入的字符可能超出嵌入子集，PowerPoint 会尝试用其他字体显示。大量改稿时，建议在编辑电脑上[安装对应字体](./getting-started.md)。如果原字体本身缺少某个符号，请为它换用包含该符号的字体。
+
+**如何选择嵌入模式？** 在 `project_manager.py quick-verify` 或 `svg_to_pptx.py` 中用 `--font-embed` 指定模式，发布草稿时沿用同一模式。
+
+| 模式 | 对可获取的精选字体如何处理 |
+|---|---|
+| `subset`（默认） | 嵌入文稿已用字符，适合放映。 |
+| `editable` | 在子集基础上补充常用字符，适合日常修改，仍可能缺少生僻字。 |
+| `full` | 嵌入所用字面的全部字形，适合大量改稿，文件会更大。 |
+| `none` | 不新增嵌入字体，保留导入文稿中已有的嵌入字体。 |
+
+**用 WPS、Keynote 或微信预览怎么办？** 这些软件和在线预览可能替换字体或改变换行。建议先在目标软件中试播，能安装字体时尽量安装。只需阅读时，可以另附一份 PDF。
+
+**如何查看实际嵌入了哪些字体？** 运行 `quick-verify` 后，打开项目内的 `validation/preview/delivery_receipt.json`，查看 `embedded_fonts.families` 中的字体名称和 `font_warnings` 中的嵌入告警。若只有成品，可运行 `python3 skills/ppt-master/scripts/pptx_delivery_check.py "deck.pptx" --json`，查看 `embedded_fonts` 和 `issues` 中的缺字提示。
 
 ## Q: 多行文本会怎样导出？可以让 PowerPoint 自动重排吗？
 

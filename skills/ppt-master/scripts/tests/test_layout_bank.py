@@ -963,6 +963,81 @@ class LayoutTests(unittest.TestCase):
         root2 = ET.fromstring(s2.render())
         self.assertEqual(root2.find("./{*}g[@id='staged']").get("data-pptx-morph-staging"), "true")
 
+    def test_study_cycle_moves_identity_and_crop_in_reading_order_but_paints_back_to_front(self) -> None:
+        items = [
+            dict(id=f"item-{i}", file=self.pic if i % 2 else self.other, focal=(.08 * i, .12 * i), label=f"View {i}")
+            for i in range(6)
+        ]
+        original = deepcopy(items)
+        for handle, slots, step, active, paint in (
+            ("studio:391", [1, 2, 3, 4, 5, 6], 8, 2, [2, 3, 4, 5, 0, 1]),
+            ("studio:113", [2, 4, 6, 5, 3], -1, 1, [4, 3, 0, 2, 1]),
+        ):
+            with self.subTest(handle=handle):
+                slide = Slide(project_path=self.root)
+                study = slide.study(handle)
+                state = study.cycle(items[:len(slots)], step=step)
+                rotated = [items[(i + step) % len(slots)] for i in range(len(slots))]
+                self.assertEqual(state.active, items[active])
+                self.assertEqual(state.ids, tuple(item["id"] for item in rotated))
+                self.assertEqual(state.files, tuple(item["file"] for item in rotated))
+                self.assertEqual([box for _, box in state.targets], [study.slots[f"picture-{n}"].box for n in slots])
+                groups = ET.fromstring(slide.render()).findall("{*}g")
+                self.assertEqual([g.get("id") for g in groups], [items[i]["id"] for i in paint])
+                for group, index in zip(groups, paint):
+                    image = group.find(".//{*}image")
+                    self.assertEqual(Path(image.get("href")).name, items[index]["file"].name)
+                    self.assertIsNotNone(image.get("clip-path"))
+                    u, v, w, h = map(float, group.find("{*}svg").get("viewBox").split())
+                    fx, fy = items[index]["focal"]
+                    self.assertAlmostEqual(u, fx * (1 - w))
+                    self.assertAlmostEqual(v, fy * (1 - h))
+        self.assertEqual(items, original)
+
+    def test_study_cycle_keeps_the_foreground_independent_and_protects_the_moving_subject(self) -> None:
+        slide = Slide(project_path=self.root)
+        study = slide.study("studio:453")
+        items = [
+            dict(id="west", file=self.pic, keep=(.1, .44, .04, .04)),
+            dict(id="east", image=self.other, focal=(.3, .6)),
+        ]
+        state = study.cycle(items, step=1, active_slot=2)
+        self.assertEqual(state.active, items[0])
+        self.assertEqual(state.files, (self.other, self.pic))
+        study.slots["picture-3"].box = (0, 490, 1280, 216)
+        study.photos(self.pic, slots=[3], group="foreground")
+        groups = ET.fromstring(slide.render()).findall("{*}g")
+        self.assertEqual([g.get("id") for g in groups], ["east", "west", "foreground"])
+        self.assertEqual(groups[2].get("data-pptx-bounds"), "0 490 1280 216")
+        u, v, w, h = map(float, groups[1].find("{*}svg").get("viewBox").split())
+        self.assertLessEqual(u, .1)
+        self.assertGreaterEqual(u + w, .14)
+        self.assertLessEqual(v, .44)
+        self.assertGreaterEqual(v + h, .48)
+
+    def test_study_cycle_rejects_invalid_bindings_without_partial_groups(self) -> None:
+        slide = Slide(project_path=self.root)
+        study = slide.study("studio:453")
+        before = slide.render()
+        a, b = dict(id="a", file=self.pic), dict(id="b", file=self.other)
+        for items, options in (
+            ([a], {}), ([a, a], {}), ([a, {"id": "b"}], {}), ([a, {"file": self.pic}], {}),
+            ([a, dict(b, image=self.pic)], {}), ([a, dict(b, focal=(.2, .4))], {"focal": (.4, .4)}),
+            ([a, b], {"active_slot": 0}), ([a, b], {"active_slot": True}), ([a, b], {"active_slot": 3}),
+            ([a, b], {"step": .5}), ([a, b], {"slots": [1, 1]}),
+            ([a, dict(b, focal=(.2, .4), keep=(.1, .1, .2, .2))], {}),
+        ):
+            with self.subTest(items=items, options=options), self.assertRaises(ValueError):
+                study.cycle(items, **options)
+        for handle in ("studio:101", "studio:307", "studio:454"):
+            unsupported = slide.study(handle)
+            with self.subTest(handle=handle), self.assertRaises(ValueError):
+                unsupported.cycle([dict(id=f"item-{i}", file=self.pic) for i in range(len(unsupported.pictures))])
+        with self.assertRaises(FileNotFoundError):
+            study.cycle([a, dict(b, file="missing.png")])
+        self.assertEqual(slide.render(), before)
+        self.assertEqual(study.cycle([a, b]).active, a)
+
     def test_study_handle_shorthand_resolves_builtin_catalogs_and_defaults_canvas(self) -> None:
         for handle, expected_family, expected_min_pics in (
             ("studio:307", "panorama", 4),
@@ -983,6 +1058,187 @@ class LayoutTests(unittest.TestCase):
         with patch("composition_recall._STUDIES", self.root / "empty_local"), redirect_stdout(StringIO()) as out:
             self.assertEqual(recall(list(args)), 0)
         return json.loads(out.getvalue())
+
+    def test_preview_prefers_native_renderer_and_preserves_page_scale_and_json(self) -> None:
+        args = ("--page", "studio:145", "--frame", "0", "0", "1280", "720")
+        svg = self.root / "native.svg"
+        png = self.root / "native.png"
+
+        def render(payload, out, size, scale, bg):
+            self.assertEqual(payload, svg.read_bytes())
+            self.assertEqual((size, scale, bg), ((480, 310), 2, None))
+            Image.new("RGB", (960, 620), "red").save(out)
+
+        with patch("svg_draft._render_png", side_effect=render) as raster, \
+                patch("composition_recall._pillow_preview") as fallback, redirect_stderr(StringIO()) as err:
+            page = self._recall_json(*args, "--preview", str(svg))
+            self.assertEqual(self._recall_json(*args, "--preview", str(png)), page)
+        raster.assert_called_once()
+        fallback.assert_not_called()
+        self.assertEqual(err.getvalue(), "")
+        with Image.open(png) as image:
+            self.assertEqual(image.size, (960, 620))
+            self.assertEqual(image.getpixel((0, 0)), (255, 0, 0))
+
+    def test_pillow_preview_preserves_catalog_curves_gaps_bars_and_labels(self) -> None:
+        from composition_recall import _BUILTIN_STUDIES, _preview
+
+        rows = []
+        for name, pages in (("studio", (145, 271, 391, 413)), ("creative", (3,)), ("business", (31,))):
+            catalog = {r["page"]: r for r in read_catalog(_BUILTIN_STUDIES / f"{name}.regions.json")}
+            rows.extend(catalog[page] for page in pages)
+        target = self.root / "sheet.png"
+        missing = RuntimeError("Install rsvg-convert or cairosvg with Cairo to preview SVG fragments")
+        with patch("svg_draft._render_png", side_effect=missing), redirect_stderr(StringIO()) as err:
+            _preview(target, rows, None)
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertRegex(err.getvalue(), "Pillow.*rsvg-convert.*cairosvg")
+        with Image.open(target) as image:
+            self.assertEqual((image.format, image.size), ("PNG", (1440, 620)))
+            self.assertEqual(image.getpixel((0, 0)), (242, 243, 245))
+            self.assertEqual(image.getpixel((54, 112)), (30, 35, 42))
+            # The narrow bar picks up a little white from the Lanczos filter.
+            for channel, expected in zip(image.getpixel((54, 78)), (99, 107, 120)):
+                self.assertAlmostEqual(channel, expected, delta=3)
+            # Check on both sides of each contour, including the radial hubs and winding band.
+            for i, (inside, outside) in enumerate((
+                ((226, 60), (265, 35)), ((145, 140), (40, 150)), ((218, 140), (115, 140)),
+                ((132, 80), (132, 165)), ((404, 120), (290, 120)), ((204, 112), (270, 112)),
+            )):
+                x, y = i % 3 * 480, i // 3 * 310
+                with self.subTest(card=i):
+                    self.assertEqual(image.getpixel((x + inside[0], y + inside[1])), (43, 48, 56))
+                    self.assertEqual(image.getpixel((x + outside[0], y + outside[1])), (255, 255, 255))
+                    label = image.crop((x + 10, y + 274, x + 450, y + 304))
+                    self.assertLess(label.getextrema()[0][0], 100)
+
+    def test_preview_font_uses_only_local_sources_and_legacy_pillow_default(self) -> None:
+        from composition_recall import _preview_font
+
+        cached = self.root / "inter.ttf"
+        with patch("PIL.ImageFont.truetype", side_effect=[OSError, OSError, OSError, "cached"]) as load, \
+                patch("font_assets.get_cached_font_path", return_value=cached) as lookup:
+            self.assertEqual(_preview_font(26), "cached")
+            lookup.assert_called_once_with("Inter", allow_download=False)
+            self.assertEqual(load.call_args.args, (cached, 26))
+        with patch("PIL.ImageFont.truetype", side_effect=OSError), \
+                patch("font_assets.get_cached_font_path", return_value=None), \
+                patch("PIL.ImageFont.load_default", side_effect=[TypeError, "bitmap"]):
+            self.assertEqual(_preview_font(26), "bitmap")
+
+    def test_pillow_preview_primitives_smooth_curves_and_compound_fill(self) -> None:
+        from composition_recall import _pillow_preview
+
+        root = ET.fromstring("""
+        <svg width="480" height="310"><rect fill="#F2F3F5"/>
+          <svg x="10" y="10" width="460" height="260" viewBox="0 0 460 260">
+            <rect width="460" height="260" fill="white"/>
+            <rect width="80" height="80" rx="40" ry="20" fill="red"/>
+            <circle cx="130" cy="40" r="38" fill="red"/>
+            <ellipse cx="220" cy="40" rx="40" ry="20" fill="red"/>
+            <polygon points="270,80 310,0 350,80" fill="red"/>
+            <polyline points="360,80 400,0 440,80" fill="red" stroke="blue" stroke-width="2"/>
+            <path fill="red" d="m0 130 c0 -60 40 -60 40 0 s40 60 40 0 v50 H0 z"/>
+            <path fill="red" d="M90 130 Q110 50 130 130 T170 130 L170 180 h-80 Z"/>
+            <path fill="red" d="M180 130 a40 30 0 1 1 80 0 A40 30 0 1 1 180 130Z"/>
+            <rect x="270" y="100" width="80" height="80" fill="blue"/>
+            <path fill="red" fill-rule="evenodd" d="M270 100h80v80h-80z m20 20h40v40h-40z"/>
+            <path fill="red" d="M360 100h80v80h-80z M380 120v40h40v-40z"/>
+            <path fill="red" d="M360 190h80v60h-80z M380 200h40v40h-40z"/>
+          </svg>
+          <text x="10" y="292" font-size="13" fill="black">Test</text>
+        </svg>""")
+        with Image.open(BytesIO(_pillow_preview(root))) as image:
+            card = image.crop((10, 10, 470, 270))
+            for point in ((40, 40), (130, 40), (220, 40), (310, 40), (400, 40),
+                          (20, 110), (110, 110), (220, 110), (280, 140), (370, 140), (400, 220)):
+                self.assertEqual(card.getpixel(point), (255, 0, 0), point)
+            for point in ((4, 4), (96, 6), (220, 8), (276, 12), (366, 12),
+                          (60, 150), (150, 150), (186, 104), (400, 140)):
+                self.assertEqual(card.getpixel(point), (255, 255, 255), point)
+            self.assertEqual(card.getpixel((310, 140)), (0, 0, 255))
+
+    def test_preview_uses_guarded_svg_sibling_only_if_pillow_also_fails(self) -> None:
+        args = ("--page", "studio:391", "--frame", "0", "0", "1280", "720")
+        png = self.root / "fallback.png"
+        svg = png.with_suffix(".svg")
+        missing = RuntimeError("Install rsvg-convert or cairosvg with Cairo to preview SVG fragments")
+        with patch("svg_draft._render_png", side_effect=missing):
+            with patch.dict(sys.modules, {"PIL": None}), redirect_stderr(StringIO()) as err:
+                page = self._recall_json(*args, "--preview", str(png))
+            self.assertEqual(page["page"], 391)
+            self.assertFalse(png.exists())
+            self.assertIn(str(svg), err.getvalue())
+            self.assertEqual(len(err.getvalue().splitlines()), 1)
+            self.assertIn("studio:391", ET.parse(svg).findtext("{*}text"))
+            before = svg.read_bytes()
+            with patch("PIL.Image.new", side_effect=OSError("Pillow failed")), \
+                    redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                other = self.root / "other.png"
+                self.assertEqual(recall([*args, "--preview", str(other)]), 0)
+                self.assertEqual(other.with_suffix(".svg").read_bytes(), before)
+                self.assertEqual(recall([*args, "--preview", str(png)]), 1)
+                self.assertEqual(svg.read_bytes(), before)
+                link = self.root / "linked.svg"
+                try:
+                    link.symlink_to(self.root / "missing.svg")
+                except OSError:
+                    self.skipTest("Symlinks unavailable")
+                self.assertEqual(recall([*args, "--preview", str(link.with_suffix(".png"))]), 1)
+                self.assertTrue(link.is_symlink())
+                self.assertFalse(link.exists())
+
+    def test_motion_recall_reports_main_slots_and_distinguishes_repeated_instances(self) -> None:
+        for kind, expected in (
+            ("carousel", {"studio:391": ([1, 2, 3, 4, 5, 6], 1), "studio:113": ([2, 4, 6, 5, 3], 6)}),
+            ("focus-swap", {"studio:453": ([1, 2], 1)}),
+            ("orbit", {"studio:454": ([1, 2, 3, 4, 5, 6], 1)}),
+        ):
+            with self.subTest(kind=kind):
+                rows = self._recall_json("--motion", kind)
+                self.assertEqual({r["handle"]: (r["main_slots"], r["active_slot"]) for r in rows}, expected)
+                for row in rows:
+                    self.assertEqual(row["motion"], kind)
+                    self.assertTrue(row["asset_needs"])
+                    self.assertIn("morph-pairs", row["tool_hint"])
+                    if kind == "orbit":
+                        self.assertEqual(row["photo_inputs"], 5)
+                        self.assertEqual(row["picture_sources"], [1, 1, 2, 3, 4, 5])
+                        self.assertIn("study.photos", row["tool_hint"])
+                        self.assertNotIn("study.cycle", row["tool_hint"])
+                    else:
+                        self.assertIn("study.cycle", row["tool_hint"])
+                    if kind == "focus-swap":
+                        self.assertIn("slots=[3]", row["tool_hint"])
+                        self.assertTrue(any("foreground" in need for need in row["asset_needs"]))
+        five = self._recall_json("--motion", "carousel", "--images", "5")
+        self.assertEqual([r["handle"] for r in five], ["studio:113"])
+        with redirect_stderr(StringIO()):
+            self.assertEqual(recall(["--motion", "carousel", "--sample"]), 1)
+
+    def test_motion_metadata_does_not_change_job_list_or_seeded_sample(self) -> None:
+        refs = self._recall_json("--job", "collection", "--items", "6", "--images", "6")[0]["references"]
+        self.assertEqual([r["handle"] for r in refs], ["studio:145", "studio:413", "studio:320"])
+        path = _SCRIPTS.parent / "templates/compositions/studio.regions.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        for row in rows:
+            row.pop("motion", None)
+        (self.root / path.name).write_text(json.dumps(rows), encoding="utf-8")
+        for query in (("--job", "collection", "--items", "6"), ("--list",), ("--sample", "6", "--seed", "7")):
+            args = ("--catalog", path.name, "--images", "6", *query)
+            with self.subTest(query=query):
+                actual = self._recall_json(*args)
+                with patch("composition_recall._BUILTIN_STUDIES", self.root):
+                    self.assertEqual(actual, self._recall_json(*args))
+
+    def test_motion_metadata_rejects_invalid_slots_and_unknown_kinds(self) -> None:
+        path = self._study_file()
+        row = dict(read_catalog(path)[0], picture_slots=[3, 2])
+        for motion in ({"kind": "unknown"}, {"kind": "carousel", "active_slot": 1},
+                       {"kind": "carousel", "main_slots": [3, 3]}, {"kind": "carousel", "main_slots": [2, 3]}):
+            path.write_text(json.dumps([dict(row, motion=motion)]), encoding="utf-8")
+            with self.subTest(motion=motion), self.assertRaises(ValueError):
+                read_catalog(path)
 
     def test_method_browsing_preserves_all_original_pages_and_groups(self) -> None:
         from composition_methods import browse_methods

@@ -71,7 +71,7 @@ It depends on how you installed PPT Master:
 | Install method | Update method |
 |---|---|
 | Git clone | Run `python3 skills/ppt-master/scripts/update_repo.py` inside the `ppt-master` folder |
-| Download ZIP | Download the latest ZIP, unzip it into a new folder, copy your old `.env`, `projects/`, and `skills/ppt-master/templates/local/` (if present) into the same locations, then run `pip install -r requirements.txt` |
+| Download ZIP | Download the latest ZIP, unzip it into a new folder, copy your old `.env`, `projects/`, and `skills/ppt-master/templates/local/` (if present) into the same locations, then rerun the [dependency and font setup commands](./getting-started.md#set-up-the-installation-and-working-folders). |
 | Skill marketplace | Reinstall or update through the matching marketplace / skills tool |
 
 For long-term use, Git clone is recommended. ZIP is fine for a quick trial, but it has no Git history and cannot run `git pull`.
@@ -91,7 +91,12 @@ Yes. A full clone includes Git history and repository documentation assets along
 - **Marketplace CLI**: `npx skills add hugohe3/ppt-master` or Claude Code's `/plugin install` fetch the skill files only (see the [Set Up section of the README](../README.md#3-set-up)).
 - **Manual download**: grab `ppt-master-skill-*.zip` from the [Releases](https://github.com/hugohe3/ppt-master/releases) page — the skill files only (~23 MB), no full-repo clone. After extracting with your OS archive tool, copy the inner `ppt-master/skills/ppt-master/` directory (which directly contains `SKILL.md`), not the outer `ppt-master/` folder, into your agent's `skills/` directory.
 
-For either skill-only path, locate the installed skill directory that contains `SKILL.md` and `requirements.txt`, then run `python3 -m pip install -r "<installed-skill-dir>/requirements.txt"` so the post-processing scripts work.
+For either path, replace `<installed-skill-dir>` with the directory containing `SKILL.md` and `requirements.txt`. Install the dependencies and recommended fonts.
+
+```bash
+python3 -m pip install -r "<installed-skill-dir>/requirements.txt"
+python3 "<installed-skill-dir>/scripts/font_assets.py" install
+```
 
 Neither path carries a `.git` directory, so `git describe` cannot report the version. The installed release is recorded in the `metadata.version` field of the skill's own `SKILL.md` frontmatter.
 
@@ -130,18 +135,20 @@ Yes. PPT Master declares its dependencies in `requirements.txt` and does not man
 - **Windows 11 on ARM** already has a native ARM64 Python installed and you want a dedicated standard x64 Python 3.10–3.14 environment for PPT Master (see [Windows Installation Guide](./windows-installation.md#pip-install-fails-building-a-package-from-source));
 - **You want project isolation** without modifying your system Python.
 
-Create the environment and install with its own `python` (replace `requirements.txt` with `"<installed-skill-dir>/requirements.txt"` for skill-only installs):
+From the repository root, create the environment and use its Python for both commands. For skill-only installs, use the paths in the [skill setup instructions](./getting-started.md#set-up-the-installation-and-working-folders). The recommended fonts are shared by your user account across virtual environments.
 
 ```bash
 # macOS / Linux
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python skills/ppt-master/scripts/font_assets.py install
 ```
 
 ```powershell
 # Windows (PowerShell)
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe skills/ppt-master/scripts/font_assets.py install
 ```
 
 You do **not** need to activate the virtual environment before launching your agent (including desktop apps). Agents invoke scripts via shell commands, so simply point the agent to the full path of the venv interpreter — `<venv>/bin/python` on macOS/Linux or `<venv>\Scripts\python.exe` on Windows — either at the start of a chat or in your working folder's `CLAUDE.md` / `AGENTS.md` (for example: "Run all PPT Master scripts with `/path/to/.venv/bin/python`"). If you update a Git clone with `update_repo.py`, run `update_repo.py` with that same interpreter so dependency syncs stay inside the virtual environment.
@@ -187,6 +194,27 @@ Every visible string is rebuilt as native editable text — read with OCR when t
 Yes. The only PPTX converter in the SVG pipeline is PPT Master's own `svg_output/` → DrawingML conversion. It saves a timestamped native PowerPoint deck to the active project's `exports/`, with text, graphics, and colors directly editable as PowerPoint objects. With the default output path, both generation modes copy the authored `svg_output/` to `backup/<timestamp>/svg_output/`, so the same authored deck can be re-exported without re-running the LLM. In Quick Mode, the backup reconstructs the package. It cannot recover the AI’s unrecorded design decisions.
 
 Guided Mode runs `finalize_svg.py` in Step 7 for `svg_final/` previews. Quick Mode skips that step. Both export the native deck from `svg_output/` and retain the postflight report. You may insert previews as SVG pictures. For editable shapes, use the generated PPTX. PowerPoint’s manual **Convert to Shape** command is outside the supported round trip.
+
+## Q: How do fonts work across devices?
+
+**Why use open-source fonts?** Since v8.6.0, PPT Master can choose fonts from a curated OFL collection to suit the content. You can install the same fonts on another computer, and embedding just the characters used keeps the deck small.
+
+**Do recipients need to install the fonts?** Usually they can present the existing text in Microsoft PowerPoint without installing the embedded fonts. Check that the presentation computer has any unembedded system or brand fonts, especially if it will be offline.
+
+**Why does the font change when I edit a slide?** A newly typed character may fall outside the embedded subset. PowerPoint may use a different font for that character. For extensive edits, [install the fonts](./getting-started.md) on the editing computer. If the original font lacks a symbol, choose a font that includes it.
+
+**Which embedding mode should I use?** Pass `--font-embed` to `project_manager.py quick-verify` or `svg_to_pptx.py`. Use the same mode when publishing the draft.
+
+| Mode | What the exporter includes from available catalog fonts |
+|---|---|
+| `subset` (default) | Characters used in the deck. Suitable for presenting. |
+| `editable` | The subset plus common characters for everyday edits. Rare characters may still be missing. |
+| `full` | All glyphs in each face used. Allows more extensive edits at the cost of a larger file. |
+| `none` | No new fonts. Existing embedded fonts in an imported presentation stay in place. |
+
+**What about WPS, Keynote or WeChat previews?** These apps and online viewers may substitute fonts or change line breaks. Test in the target app, install the fonts where possible, or share a PDF for viewing only.
+
+**Which fonts were actually embedded?** After `quick-verify`, open the project's `validation/preview/delivery_receipt.json`. Check `embedded_fonts.families` for names and `font_warnings` for embedding problems. For a finished file, run `python3 skills/ppt-master/scripts/pptx_delivery_check.py "deck.pptx" --json` and check `embedded_fonts` and `issues` for coverage warnings.
 
 ## Q: How does multiline text export? Can PowerPoint reflow it?
 

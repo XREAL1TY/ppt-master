@@ -119,7 +119,11 @@ from embed_icons import (  # noqa: E402
     extract_paths_from_icon,
     generate_icon_group,
 )
-from svg_to_pptx.drawingml.text_properties import iter_visible_text_styles, parse_project_font_weight  # noqa: E402
+from svg_to_pptx.drawingml.text_properties import (  # noqa: E402
+    iter_visible_text_styles,
+    parse_project_font_weight,
+    quote_invalid_font_families,
+)
 from svg_to_pptx.drawingml.utils import _font_stack_faces  # noqa: E402
 from svg_to_pptx.geometry_properties import (  # noqa: E402
     GeometryStyleError,
@@ -186,6 +190,22 @@ def _normalize_preview_hrefs(root: ET.Element) -> None:
         elem.attrib.pop(_XLINK_HREF, None)
 
 
+def _normalize_preview_font_families(root: ET.Element) -> None:
+    """Repair legacy font lists only in the SVG served to the browser."""
+    def quote_inline(match: re.Match[str]) -> str:
+        return match[1] + quote_invalid_font_families(match[2])
+
+    for elem in root.iter():
+        family = elem.get('font-family')
+        if family:
+            elem.set('font-family', quote_invalid_font_families(family))
+        style = elem.get('style')
+        if style:
+            elem.set('style', re.sub(
+                r'((?:^|;)\s*font-family\s*:)([^;]*)', quote_inline, style, flags=re.IGNORECASE,
+            ))
+
+
 def _preview_faces(root: ET.Element) -> set[ResolvedFontFace]:
     """Collect only catalog faces from painted runs, including inherited styles."""
     faces = set()
@@ -194,8 +214,9 @@ def _preview_faces(root: ET.Element) -> set[ResolvedFontFace]:
             bold = parse_project_font_weight(style.get('font-weight', 'normal')).value
         except ValueError:
             bold = False  # Keep unsupported SVG declarations previewable.
+        italic = style.get('font-style') == 'italic'
         for name, *_ in _font_stack_faces(style.get('font-family', '')):
-            face = resolve_font_face(name, 700 if bold else 400)
+            face = resolve_font_face(name, 700 if bold else 400, italic=italic)
             if face.availability == 'curated-ofl':
                 faces.add(face)
     return faces
@@ -221,7 +242,8 @@ def _inline_fonts(content: str, faces: set[ResolvedFontFace]) -> str:
             weight = entry['weight_class']
         family = json.dumps(face.requested_family, ensure_ascii=False)
         url = '/fonts/' + urllib.parse.quote(path.name)
-        rules.add(f'@font-face{{font-family:{family};src:url("{url}");font-weight:{weight}}}')
+        style = ';font-style:italic' if face.italic else ''
+        rules.add(f'@font-face{{font-family:{family};src:url("{url}");font-weight:{weight}{style}}}')
     if not rules:
         return content
     css = html.escape(''.join(sorted(rules)), quote=False)
@@ -1072,6 +1094,7 @@ def create_app(
                         tag = tag.split('}', 1)[1]
                     id_to_tag[eid] = tag
             _normalize_preview_hrefs(root)
+            _normalize_preview_font_families(root)
             faces = _preview_faces(root)
             with state_lock:
                 _register_svg_namespaces()

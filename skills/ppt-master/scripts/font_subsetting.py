@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 from xml.etree import ElementTree as ET
 
+from font_assets import require_embedding_rights
 from font_resolver import EAST_ASIAN_SCRIPTS, is_east_asian_face, resolve_font_face
 from pptx_ooxml.ooxml import _remove_author_hidden_shapes
 from svg_to_pptx.drawingml.utils import (
@@ -90,7 +91,9 @@ def pitch_family(family: str) -> int:
     category = resolve_font_face(family).category
     if category in {"mono", "monospace"}:
         return 49
-    return 18 if category in {"serif", "display-serif", "calligraphy", "display-brush"} else 34
+    if category in {"serif", "display-serif", "calligraphy", "calligraphic", "display-brush"}:
+        return 18
+    return 34  # Sans, display-sans and unclassified display faces.
 
 
 def theme_font_map(theme_xml: bytes | str) -> dict[str, str]:
@@ -169,7 +172,7 @@ def _cache_points(series, name):
     return {pt.get("idx"): pt.findtext(_C + "v", "") for pt in source.iter(_C + "pt")}
 
 
-def _record_data_labels(usage, theme, defaults, labels, series, categories, title):
+def _record_data_labels(usage, theme, defaults, labels, series, categories, title, numeric_label):
     if labels is None or _deleted(labels):
         return
     style = _chart_style(labels, defaults)
@@ -182,8 +185,8 @@ def _record_data_labels(usage, theme, defaults, labels, series, categories, titl
         text = ""
         for flag, value in (
             ("showCatName", categories.get(index, "")), ("showSerName", title),
-            ("showVal", _NUMERIC_LABEL), ("showPercent", _NUMERIC_LABEL),
-            ("showBubbleSize", _NUMERIC_LABEL),
+            ("showVal", numeric_label), ("showPercent", numeric_label),
+            ("showBubbleSize", numeric_label),
         ):
             if _chart_value(point, flag, _chart_value(labels, flag)) in ("1", "true"):
                 text += value
@@ -191,7 +194,7 @@ def _record_data_labels(usage, theme, defaults, labels, series, categories, titl
             _record_text(usage, text, _chart_style(point, style), theme)
 
 
-def _record_chart(usage, root, theme, defaults):
+def _record_chart(usage, root, theme, defaults, numeric_label):
     """Resolve visible classic-chart labels against their own text styles."""
     plot = root.find(f"{_C}chart/{_C}plotArea")
     if plot is None:
@@ -201,7 +204,7 @@ def _record_chart(usage, root, theme, defaults):
         if _deleted(axis) or _chart_value(axis, "tickLblPos") == "none":
             continue
         if axis.tag in (_C + "valAx", _C + "dateAx"):
-            _record_text(usage, _NUMERIC_LABEL, _chart_style(axis, defaults), theme)
+            _record_text(usage, numeric_label, _chart_style(axis, defaults), theme)
         elif axis.tag == _C + "catAx":
             axes[_chart_value(axis, "axId")] = _chart_style(axis, defaults)
 
@@ -224,7 +227,7 @@ def _record_chart(usage, root, theme, defaults):
             labels = series.find(_C + "dLbls")
             if labels is None:
                 labels = group.find(_C + "dLbls")
-            _record_data_labels(usage, theme, defaults, labels, series, categories, title)
+            _record_data_labels(usage, theme, defaults, labels, series, categories, title, numeric_label)
             if legend is None or _deleted(legend):
                 continue
             names = categories if pie else {_chart_value(series, "idx", str(index)): title}
@@ -234,11 +237,15 @@ def _record_chart(usage, root, theme, defaults):
                     _record_text(usage, name, _chart_style(entry, legend_style), theme)
 
 
-def collect_font_usage(slide_xml: bytes | str, theme_fonts: dict[str, str]) -> FontUsage:
+def collect_font_usage(
+    slide_xml: bytes | str, theme_fonts: dict[str, str], *, reserve_numbers: bool = True,
+) -> FontUsage:
     """Group text, fields and bullets by exported family, bold and italic.
 
     Visit DrawingML paragraphs in slide shapes, table cells or chart rich text.
     A declared theme face alone never causes a font to be embedded.
+    Export reserves characters for dynamic numbering. Delivery checks only
+    explicit text, since the reserved digits and punctuation may never appear.
     """
     root = ET.fromstring(slide_xml)
     if root.tag in {_P + "sld", _P + "sldLayout", _P + "sldMaster"}:
@@ -254,7 +261,7 @@ def collect_font_usage(slide_xml: bytes | str, theme_fonts: dict[str, str]) -> F
     chart = root.tag == _C + "chartSpace"
     base = _chart_style(root, _MINOR) if chart else _MINOR
     if chart:
-        _record_chart(usage, root, theme_fonts, base)
+        _record_chart(usage, root, theme_fonts, base, _NUMERIC_LABEL if reserve_numbers else "")
     for paragraph in root.iter(_A + "p"):
         body = parents.get(paragraph)
         shape = parents.get(body)
@@ -282,15 +289,15 @@ def collect_font_usage(slide_xml: bytes | str, theme_fonts: dict[str, str]) -> F
             defaults = _run_style(props.find(_A + "defRPr"), defaults)
         bullet = paragraph.find(f"{_A}pPr/{_A}buChar")
         marker = bullet.get("char", "") if bullet is not None else ""
-        if paragraph.find(f"{_A}pPr/{_A}buAutoNum") is not None:
+        if reserve_numbers and paragraph.find(f"{_A}pPr/{_A}buAutoNum") is not None:
             marker = _DIGITS + ".()"
         for run in paragraph:
             if run.tag not in (_A + "r", _A + "fld"):
                 continue
             text = run.findtext(_A + "t", "")
-            if run.get("type") == "slidenum":
+            if reserve_numbers and run.get("type") == "slidenum":
                 text += _DIGITS
-            elif run.get("type", "").startswith("datetime"):
+            elif reserve_numbers and run.get("type", "").startswith("datetime"):
                 text += _NUMERIC_LABEL
             if not text:
                 continue
@@ -351,6 +358,9 @@ def _normalize_face(font, family, weight, italic):
     os2.fsSelection = (os2.fsSelection & 0x80) | (style or 0x40)
     head = font["head"]
     head.macStyle = (head.macStyle & ~3) | int(bold) | (2 if italic else 0)
+    if not italic and "post" in font:
+        # Smiley Sans carries its slant in the outlines of its Regular face.
+        font["post"].italicAngle = 0
 
 
 def _pack_eot(ttf: bytes, font, family: str, italic: bool) -> bytes:
@@ -388,7 +398,7 @@ def build_embedded_eot_font(
     mode: str = "subset",
     opsz: float | None = None,
 ) -> bytes:
-    """Build a static, installable TrueType face in an uncompressed EOT v2.1.
+    """Build a static TrueType face in an uncompressed EOT v2.1.
 
     Keep the requested codepoints plus spaces in subset mode, include common
     editing characters in editable mode, and retain all glyphs in full mode.
@@ -397,13 +407,12 @@ def build_embedded_eot_font(
     if mode not in {"subset", "editable", "full"}:
         raise ValueError(f"Unknown font embedding mode: {mode}")
     subset, tt_lib, instancer = require_fonttools()
-    face = resolve_font_face(target_family, weight)
+    face = resolve_font_face(target_family, weight, italic=italic)
     try:
         with tt_lib.TTFont(ttf_path, recalcTimestamp=False) as font:
             if font.sfntVersion != "\x00\x01\x00\x00" or font.flavor or "glyf" not in font:
                 raise ValueError("Embedding requires TrueType glyf outlines.")
-            if "OS/2" not in font or font["OS/2"].fsType != 0:
-                raise ValueError("Embedding requires an installable font with OS/2.fsType = 0.")
+            require_embedding_rights(font["OS/2"].fsType if "OS/2" in font else None)
             # Reduce the variation data before instancing large CJK outlines.
             if mode != "full":
                 chars = set(unicodes)
@@ -418,6 +427,7 @@ def build_embedded_eot_font(
                     name_IDs=[0, 1, 2, 3, 4, 5, 6, 13, 14, 16, 17],
                     name_languages=["*"],
                 )
+                options.drop_tables.append("FFTM")  # FontForge source timestamps in Swei Gothic.
                 subsetter = subset.Subsetter(options=options)
                 subsetter.populate(unicodes=chars)
                 subsetter.subset(font)
@@ -468,3 +478,23 @@ def eot_header_error(data: bytes) -> str | None:
     if not flags and (payload < 12 or data[offset:offset + 4] != b"\x00\x01\x00\x00"):
         return "Invalid EOT TrueType payload"
     return None
+
+
+def font_codepoints(source: bytes | Path) -> set[int] | None:
+    """Read a packaged EOT or cached TTF. An unreadable cmap is not evidence of missing glyphs."""
+    if isinstance(source, bytes):
+        if eot_header_error(source):
+            return None
+        _, payload, _, flags = _EOT_HEADER.unpack_from(source)[:4]
+        if flags:
+            return None  # Only uncompressed, unobfuscated TrueType payloads are inspectable.
+        source = BytesIO(source[-payload:])
+    _, tt_lib, _ = require_fonttools()
+    try:
+        with tt_lib.TTFont(source, lazy=True) as font:
+            if not font["cmap"].tables:
+                return set()  # A subset with no retained characters has an empty cmap.
+            cmap = font.getBestCmap()
+            return set(cmap) if cmap is not None else None
+    except (tt_lib.TTLibError, OSError, ValueError, LookupError, struct.error, AssertionError):
+        return None

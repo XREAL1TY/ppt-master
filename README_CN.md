@@ -277,11 +277,19 @@ cd ppt-master
 uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt
 ```
 
+**推荐字体：** 依赖安装完成后，可在仓库根目录把精选 OFL-1.1 字体装到当前用户字体目录（Windows 下若 `python3` 不可用，请改用 `python`）：
+
+```bash
+skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py install
+```
+
+**为什么推荐安装字体？** 这条命令会把 18 个精选 OFL-1.1 开源字体家族（23 个 TTF 文件，含 3 款真斜体）装到当前用户的字体目录，无需管理员权限。安装后，本机的 SVG 查看器、实时预览和办公软件可共用相同的字体文件，减少字体替换。改稿时也能输入字体支持但嵌入子集未包含的新字。即使跳过安装，导出 PPTX 时仍会为文稿用到且可获取的精选字体自动嵌入轻量 EOT v2.1 子集。运行 `skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py uninstall` 可卸载本工具安装后未改动的字体，保留缓存。
+
 日常更新：`skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/update_repo.py`
 
 **方式三：下载 ZIP**（无需 Git）
 
-[下载 ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip)，解压后执行 `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt`。ZIP 目录无 Git 历史，无法自动 pull；更新时重新下载最新 ZIP，把旧的 `.env`、`projects/` 以及 `skills/ppt-master/templates/local/`（如存在）复制到新目录中的相同位置，再重跑 uv 命令。如果完整仓库下载体积太大，可以从 [Releases](https://github.com/XREAL1TY/ppt-master/releases) 下载纯技能包 `ppt-master-skill-*.zip`（约 23 MB，仅含完整技能文件）。若要手动装入 Agent 的 `skills/` 目录，请复制解压后内层的 `ppt-master/skills/ppt-master/` 文件夹（不要放最外层解压目录），详见[快速入门](./docs/zh/getting-started.md#手动单目录-skill-安装)。
+[下载 ZIP](https://github.com/XREAL1TY/ppt-master/archive/refs/heads/main.zip)，解压后执行 `uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt` 并运行 `skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py install`。ZIP 目录无 Git 历史，无法自动 pull；更新时重新下载最新 ZIP，把旧的 `.env`、`projects/` 以及 `skills/ppt-master/templates/local/`（如存在）复制到新目录中的相同位置，再重跑 uv 命令和字体安装命令。如果完整仓库下载体积太大，可以从 [Releases](https://github.com/XREAL1TY/ppt-master/releases) 下载纯技能包 `ppt-master-skill-*.zip`（约 23 MB，仅含完整技能文件）。若要手动装入 Agent 的 `skills/` 目录，请复制解压后内层的 `ppt-master/skills/ppt-master/` 文件夹（不要放最外层解压目录），详见[快速入门](./docs/zh/getting-started.md#手动单目录-skill-安装)。
 
 > **方式四 — Claude Code 插件**：`/plugin marketplace add XREAL1TY/ppt-master` 然后 `/plugin install ppt-master@ppt-master`。从插件安装路径创建 venv（将 `*` 替换为已安装的版本号）：`cd ~/.claude/plugins/cache/ppt-master/ppt-master/*/skills/ppt-master && uv venv .venv && uv pip install -r requirements.txt`。插件更新后 `.venv` 会丢失，需重跑。
 
@@ -301,6 +309,7 @@ ZIP 目录没有 Git 历史，不能自动 `git pull`。更新时请重新下载
 
 ```bash
 uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requirements.txt
+skills/ppt-master/.venv/bin/python3 skills/ppt-master/scripts/font_assets.py install
 ```
 
 ### 4. 开始创作
@@ -328,6 +337,8 @@ uv venv skills/ppt-master/.venv && uv pip install -r skills/ppt-master/requireme
 ```
 
 > **输出说明**　可直接编辑的原生 DrawingML 成品保存在 `exports/<name>_<timestamp>.pptx`。常规模式还会单独生成 `svg_final/` 页面预览。图表和表格默认导出为可逐形状编辑的对象。加 `--native-charts-and-tables` 可得到带数据源、支持**编辑数据**的 PowerPoint 原生图表和表格，文件名后缀为 `_native_charts_tables.pptx`（交付校验会自动对账源数据、OOXML 缓存与嵌入工作簿）。公式编译为 PowerPoint 2010+ 可编辑的 OMML。备份、备注、动画、旁白与兼容性详见[常见问题](./docs/zh/faq.md)。
+
+> **字体与跨设备使用（v8.6.0 起）**　PPT Master 可按内容从精选 OFL 开源字库中自由选用字体。导出时，默认将可获取的字体按文稿已用字符做成子集，自动嵌入 PPTX。推荐用 Microsoft PowerPoint 放映，其他办公软件和在线预览可能替换字体。跨电脑大量改稿时，建议在编辑电脑上安装对应字体，或导出时指定 `--font-embed editable` 或 `--font-embed full`。详见[字体兼容 FAQ](./docs/zh/faq.md#q-字体跨设备使用时要注意什么)。
 
 > **已有喜欢的设计？** 提供 PPTX、PDF 或静态图片，说「只参考它的风格和版式，内容用我的 Excel 表格」。要保留已有 PPT 的原生设计，说「把新内容填进这份 PPTX」（逐字节保留未改页面）。要长期复用，说「做成可复用模板」。详见[常见问题](./docs/zh/faq.md)。
 

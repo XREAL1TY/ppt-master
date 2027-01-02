@@ -44,6 +44,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from console_encoding import configure_utf8_stdio  # noqa: E402
+from pptx_delivery import renderers  # noqa: E402
 
 _SKILL_DIR = _SCRIPTS_DIR.parent
 _REQUIREMENTS_PATH = _SKILL_DIR / "requirements.txt"
@@ -136,16 +137,20 @@ _PACKAGE_SPECS: dict[str, PackageSpec] = {
         note="Gemini AI image generation backend",
     ),
     "edge-tts": PackageSpec("edge-tts", "edge_tts", note="default Edge TTS narration audio"),
+    "fonttools": PackageSpec(
+        "fonttools", "fontTools",
+        note="curated OFL font subsetting and EOT v2.1 embedding",
+    ),
 }
 
 _L1_CORE = ("python-pptx", "Pillow", "XlsxWriter", "lxml")
 _L2_GENERATE = ("skia-pathops", "uharfbuzz", "numpy")
 
 PROFILES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "quick": ((*_L1_CORE, *_L2_GENERATE), ("flask", "requests")),
-    "guided": ((*_L1_CORE, *_L2_GENERATE), ("flask", "requests")),
-    "beautify": ((*_L1_CORE, *_L2_GENERATE), ("flask",)),
-    "image-to-pptx": ((*_L1_CORE, *_L2_GENERATE), ()),
+    "quick": ((*_L1_CORE, *_L2_GENERATE), ("flask", "requests", "fonttools")),
+    "guided": ((*_L1_CORE, *_L2_GENERATE), ("flask", "requests", "fonttools")),
+    "beautify": ((*_L1_CORE, *_L2_GENERATE), ("flask", "fonttools")),
+    "image-to-pptx": ((*_L1_CORE, *_L2_GENERATE), ("fonttools",)),
     "edit-native-pptx": (_L1_CORE, ()),
     "create-template": ((*_L1_CORE, "PyYAML"), ()),
 }
@@ -159,6 +164,10 @@ CAPABILITIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "wechat": (("requests", "beautifulsoup4", "curl_cffi"), ()),
     "pdf": (("PyMuPDF",), ()),
     "pdf-reference": (("PyMuPDF",), ()),
+    "pdf-audit": (("PyMuPDF",), ()),
+    "pptx-preview": (("Pillow",), ()),
+    "powerpoint-preview": (("Pillow",), ()),
+    "impress-odp": ((), ()),
     "docx": (("mammoth",), ()),
     "html": (("markdownify", "beautifulsoup4", "requests"), ()),
     "epub": (("ebooklib", "markdownify", "beautifulsoup4"), ()),
@@ -168,6 +177,8 @@ CAPABILITIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "gemini": (("google-genai",), ()),
     "openai-image": (("requests",), ()),
     "edge-tts": (("edge-tts",), ()),
+    "font-embed": (("fonttools",), ()),
+    "fonts": (("fonttools",), ()),
     "boolean": (("skia-pathops", "uharfbuzz"), ()),
     "image-processing": (("Pillow", "numpy"), ()),
 }
@@ -207,13 +218,16 @@ class PreflightReport:
     advisory: list[DependencyIssue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     install_command: str = ""
+    curated_fonts: dict[str, object] | None = None
+    font_install_command: str = ""
+    preview: dict[str, object] | None = None
 
     @property
     def ok(self) -> bool:
         return not self.missing and not self.incompatible
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "status": "ok" if self.ok else "blocked",
             "profile": self.profile,
             "python": self.python_executable,
@@ -224,6 +238,13 @@ class PreflightReport:
             "warnings": list(self.warnings),
             "install_command": self.install_command,
         }
+        if self.curated_fonts is not None:
+            payload["curated_fonts"] = dict(self.curated_fonts)
+        if self.preview is not None:
+            payload["preview"] = self.preview
+        if self.font_install_command:
+            payload["font_install_command"] = self.font_install_command
+        return payload
 
 
 class EnvironmentPreflightError(RuntimeError):
@@ -576,6 +597,87 @@ def resolve_pdf_reference_backend(pymupdf_available: bool) -> str | None:
     return None
 
 
+_PREVIEW_REQUIREMENTS = {"pptx-preview", "powerpoint-preview", "impress-odp"}
+
+
+def _check_preview(report: PreflightReport, required: set[str], pymupdf: bool) -> None:
+    """Separate desktop installation, PNG rendering and optional PDF/ODP checks."""
+    caps = renderers.probe_preview_capabilities(pymupdf_available=pymupdf)
+    requested = "powerpoint" if "powerpoint-preview" in required else "auto"
+    try:
+        plan = renderers.select_preview_backend(caps, requested)
+    except RuntimeError as exc:
+        plan = renderers.PreviewPlan(None, str(exc))
+    report.preview = {
+        "backend": plan.backend, "rasterizer": caps.rasterizer,
+        "available": bool(plan.backend and caps.rasterizer),
+        "powerpoint_installed": caps.powerpoint, "powershell": bool(caps.powershell),
+        "impress_odp": bool(caps.soffice), "pdf_audit": caps.pymupdf, "pdf_bookmarks": caps.pymupdf,
+    }
+
+    def unavailable(cap: str, reason: str) -> None:
+        if cap in required:
+            report.missing.append(DependencyIssue(cap, None, None, reason, (cap,), note=reason))
+        else:
+            report.warnings.append(reason)
+
+    preview = "powerpoint-preview" if requested == "powerpoint" else "pptx-preview"
+    if not plan.backend:
+        unavailable(preview, f"{plan.reason} Rendered previews and PDF delivery are unavailable.")
+    elif not caps.rasterizer:
+        unavailable(preview, "PPTX preview needs pdftoppm or PyMuPDF. Install one or use --skip-preview.")
+    elif not caps.pymupdf:
+        report.warnings.append("Install PyMuPDF for PDF text checks and bookmark generation.")
+    if not caps.soffice:
+        unavailable("impress-odp", "Impress ODP checks are unavailable. Install LibreOffice Impress to enable them.")
+
+
+def _probe_curated_fonts(py_exec: str) -> dict[str, object]:
+    """Read-only offline check of curated OFL font cache and user installation."""
+    import font_assets
+    from font_resolver import load_font_catalog
+
+    font_cmd = format_cli_command([py_exec, (_SCRIPTS_DIR / "font_assets.py").as_posix(), "install"])
+    entries = [
+        entry for entry in load_font_catalog().values()
+        if entry.get("availability") == "curated-ofl" and entry.get("license") == "OFL-1.1"
+    ]
+    total = len(entries)
+    try:
+        cache_dir = font_assets.font_cache_dir()
+    except ValueError:
+        cache_dir = None
+    try:
+        dest_dir = font_assets.user_font_dir().expanduser()
+    except RuntimeError:
+        dest_dir = None
+
+    cached = 0
+    installed = 0
+    missing_cached: list[str] = []
+    missing_installed: list[str] = []
+    for entry in entries:
+        filename = entry["filename"]
+        if cache_dir is not None and font_assets.verify_font_file(cache_dir / filename, entry):
+            cached += 1
+        else:
+            missing_cached.append(entry["id"])
+        if dest_dir is not None and font_assets.verify_font_file(dest_dir / filename, entry):
+            installed += 1
+        else:
+            missing_installed.append(entry["id"])
+
+    return {
+        "total": total,
+        "cached": cached,
+        "installed": installed,
+        "missing_cached": missing_cached,
+        "missing_installed": missing_installed,
+        "dest_dir": str(dest_dir) if dest_dir is not None else "",
+        "install_command": font_cmd,
+    }
+
+
 def check_environment(
     *,
     profile: str | None = "quick",
@@ -585,6 +687,7 @@ def check_environment(
     requirements_path: Path = _REQUIREMENTS_PATH,
     version_getter: Callable[[str], str] = importlib.metadata.version,
     importer: Callable[[str], object] = importlib.import_module,
+    font_probe: Callable[[str], dict[str, object]] | None = None,
 ) -> PreflightReport:
     """Evaluate active Python interpreter against profile and task dependencies."""
     if not check_all and profile is not None and profile not in PROFILES:
@@ -670,11 +773,14 @@ def check_environment(
         for reason in reasons:
             add_req(advisory_map, key, reason)
 
+    pymupdf_available = None
     for key, reasons in required_map.items():
         min_ver = req_map[key][1] if key in req_map else None
         status, issue = _probe_package(
             key, min_ver, tuple(reasons), version_getter=version_getter, importer=importer,
         )
+        if key == "pymupdf":
+            pymupdf_available = status == "ok"
         # Any additional requirement (content PDF, --require pdf, --all) stays strict.
         if key == "pymupdf" and reasons == ["pdf-reference"]:
             backend = resolve_pdf_reference_backend(status == "ok")
@@ -705,19 +811,49 @@ def check_environment(
         if status != "ok" and issue is not None:
             report.advisory.append(issue)
 
-    if not check_all and profile in {"quick", "guided", "beautify", "image-to-pptx"}:
-        has_libreoffice = bool(shutil.which("soffice") or shutil.which("libreoffice"))
-        has_pdftoppm = bool(shutil.which("pdftoppm"))
-        if has_libreoffice and not has_pdftoppm and "pymupdf" not in required_map:
+    required_preview = _PREVIEW_REQUIREMENTS.intersection(capabilities)
+    if required_preview or (not check_all and profile in {"quick", "guided", "beautify", "image-to-pptx"}):
+        if pymupdf_available is None:
             min_ver = req_map["pymupdf"][1] if "pymupdf" in req_map else None
             pymupdf_status, _ = _probe_package(
                 "pymupdf", min_ver, ("quick-verify preview",),
                 version_getter=version_getter, importer=importer,
             )
-            if pymupdf_status != "ok":
+            pymupdf_available = pymupdf_status == "ok"
+        _check_preview(report, required_preview, pymupdf_available)
+
+    if check_all or profile in {"quick", "guided", "beautify", "image-to-pptx"} or "fonts" in capabilities:
+        probe_fn = font_probe or _probe_curated_fonts
+        font_status = probe_fn(py_exec)
+        report.curated_fonts = font_status
+        font_install_cmd = str(font_status.get("install_command") or "")
+        report.font_install_command = font_install_cmd
+        total_fonts = int(font_status.get("total", 0))
+        cached_fonts = int(font_status.get("cached", 0))
+        installed_fonts = int(font_status.get("installed", 0))
+        if total_fonts > 0 and installed_fonts < total_fonts:
+            if "fonts" in capabilities:
+                report.missing.append(
+                    DependencyIssue(
+                        package="curated-ofl-fonts",
+                        required_version=f"{total_fonts} verified OFL TTFs",
+                        installed_version=f"{installed_fonts}/{total_fonts} installed ({cached_fonts}/{total_fonts} cached)",
+                        reason=f"curated OFL fonts are incomplete ({installed_fonts}/{total_fonts} installed locally)",
+                        required_by=("fonts",),
+                        note=f"Run: {font_install_cmd}" if font_install_cmd else "",
+                    )
+                )
+            elif cached_fonts >= total_fonts:
                 report.warnings.append(
-                    "LibreOffice is installed without pdftoppm or PyMuPDF: default quick-verify "
-                    "preview rendering needs Poppler (pdftoppm), PyMuPDF (AGPL-3.0), or --skip-preview."
+                    f"Curated OFL fonts: {installed_fonts}/{total_fonts} installed locally "
+                    f"({cached_fonts}/{total_fonts} cached). PPTX export still embeds EOT subsets; "
+                    f"run '{font_install_cmd}' for 1:1 local SVG and Office parity."
+                )
+            else:
+                report.warnings.append(
+                    f"Curated OFL fonts: {installed_fonts}/{total_fonts} installed locally "
+                    f"({cached_fonts}/{total_fonts} cached). Run '{font_install_cmd}' "
+                    "(recommended alongside pip install) for 1:1 SVG/Office preview and offline EOT embedding."
                 )
 
     return report
@@ -729,6 +865,10 @@ def format_report(report: PreflightReport) -> str:
     if report.ok:
         lines.append(f"[OK] PPT Master environment ready (profile={report.profile})")
         lines.append(f"Python: {report.python_executable} ({report.python_version})")
+        if report.preview and report.preview["available"]:
+            lines.append(f"[OK] PPTX preview: {report.preview['backend']} + {report.preview['rasterizer']}")
+            if report.preview["backend"] == "powerpoint":
+                lines.append("[INFO] PowerPoint desktop automation has not been started or verified.")
         for warning in report.warnings:
             lines.append(f"[WARN] {warning}")
         if report.advisory:
@@ -757,11 +897,21 @@ def format_report(report: PreflightReport) -> str:
         lines.append("Optional capabilities also unavailable:")
         for item in report.advisory:
             lines.append(f"  - {item.package}: {item.reason}")
-    lines.append("Fix:")
-    lines.append(
-        "  Verify you are invoking the intended virtual environment Python, or install dependencies:"
+    has_python_issues = any(
+        item.package != "curated-ofl-fonts" and item.package not in _PREVIEW_REQUIREMENTS
+        for item in (*report.missing, *report.incompatible)
     )
-    lines.append(f"  {report.install_command}")
+    has_font_issues = any(item.package == "curated-ofl-fonts" for item in report.missing)
+    if has_python_issues or has_font_issues:
+        lines.append("Fix:")
+    if has_python_issues:
+        lines.append(
+            "  Verify you are invoking the intended virtual environment Python, or install dependencies:"
+        )
+        lines.append(f"  {report.install_command}")
+    if has_font_issues and report.font_install_command:
+        lines.append("  Install the curated OFL fonts for this user:")
+        lines.append(f"  {report.font_install_command}")
     lines.append("No project files were created. No packages were installed.")
     return "\n".join(lines)
 

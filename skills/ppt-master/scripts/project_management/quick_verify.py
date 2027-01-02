@@ -11,7 +11,7 @@ Examples:
     python3 scripts/project_manager.py quick-verify projects/demo --json
 
 Dependencies:
-    The bundled checker, exporter and delivery tools, with optional LibreOffice.
+    The bundled checker, exporter and delivery tools, with optional PPTX rendering.
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from config import CANVAS_FORMATS
+from pptx_delivery import renderers
 from pptx_effects import PICTURE_CONTROLS, TEXT_ARCH
+from pptx_embedded_fonts import FONT_EMBED_MODES
 from project_utils import initialized_canvas, missing_design_error
 from slide_roster import discover_slide_svgs
 from svg_to_pptx.animation_config import resolve_animation_config_source
@@ -72,14 +74,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         text_flow.add_argument(flag, action="store_true", help=help_text)
     add_playback_arguments(parser, draft=True)
     parser.add_argument("--image-sizing", choices=("cap", "display"), help="Draft image sizing mode")
-    parser.add_argument("--skip-preview", action="store_true", help="Skip LibreOffice rendering")
+    parser.add_argument("--font-embed", choices=FONT_EMBED_MODES, help="Embed catalog fonts (default: subset)")
+    parser.add_argument("--no-font-download", action="store_true", help="Use only cached catalog fonts")
+    preview = parser.add_mutually_exclusive_group()
+    preview.add_argument("--skip-preview", action="store_true", help="Skip renderer discovery and preview")
+    preview.add_argument("--require-preview", action="store_true", help="Fail if automatic preview is unavailable")
+    parser.add_argument("--preview-backend", choices=renderers.BACKENDS, default="auto",
+                        help="Prefer LibreOffice, then Windows PowerPoint, or require an explicit backend")
     parser.add_argument("--skip-expand", action="store_true", help="Skip scanning and expanding inline declarations")
     parser.add_argument("--json", action="store_true", help="Print one compact JSON receipt")
 
 
 def _export_options(args: argparse.Namespace) -> list[str]:
     switches = ("--native-charts-and-tables", *_TEXT_FLOW_SWITCHES, "--no-notes", "--no-animations",
-                "--with-notes", "--kiosk", "--use-narration-timings")
+                "--with-notes", "--kiosk", "--use-narration-timings", "--no-font-download")
     flags = [flag for flag in switches if getattr(args, flag[2:].replace("-", "_"))]
     values = {
         "-a": args.animation, "-t": args.transition, "--image-sizing": args.image_sizing,
@@ -88,7 +96,7 @@ def _export_options(args: argparse.Namespace) -> list[str]:
         "--animation-stagger": args.animation_stagger, "--animation-config": args.animation_config,
         "--narration-audio-dir": args.narration_audio_dir, "--recorded-narration": args.recorded_narration,
         "--narration-padding": args.narration_padding, "--narration-start-floor": args.narration_start_floor,
-        "--inherit-motion-from": args.inherit_motion_from,
+        "--inherit-motion-from": args.inherit_motion_from, "--font-embed": args.font_embed,
     }
     for flag, value in values.items():
         if value is not None:
@@ -320,6 +328,8 @@ def _json_receipt(summary: dict) -> str:
     checker = summary.get("checker") or {}
     warnings = checker.get("warning_summary") or []
     typography = checker.get("typography") or {}
+    delivery = summary.get("delivery") or {}
+    fonts = delivery.get("fonts") or {}
 
     def encode() -> str:
         return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
@@ -342,6 +352,17 @@ def _json_receipt(summary: dict) -> str:
             rows.pop()
             mark_truncated()
 
+    # Trim advisory and overly long handle lists early, but keep a compact sample
+    # of adopted handles ahead of optional framing/preview fields.
+    studies = summary.get("studies") or {}
+    if over_budget() and "advisory" in studies:
+        studies.pop("advisory")
+        mark_truncated()
+    if over_budget() and studies.get("handles"):
+        studies["handles"] = _take(studies["handles"], 6, summary)
+        output = encode()
+        trim(studies["handles"], 3)
+
     # Reference filenames are predictable from the page list and preview note.
     references = summary.get("chartex_svg_previews") or []
     if len(references) > 1 and over_budget():
@@ -361,9 +382,17 @@ def _json_receipt(summary: dict) -> str:
     if over_budget() and "framing" in checker:
         checker.pop("framing")
         mark_truncated()
+    if over_budget() and studies.get("handles"):
+        trim(studies["handles"], 0)
+    if over_budget() and "studies" in summary:
+        summary.pop("studies")
+        mark_truncated()
+    if over_budget() and "sample" in fonts:
+        fonts.pop("sample")
+        mark_truncated()
     for entry in reversed(warnings):
         trim(entry.get("files") or [], 1)
-    trim((summary.get("delivery") or {}).get("wraps") or [], 1)
+    trim(delivery.get("wraps") or [], 1)
     trim(warnings, 2)
     trim(checker.get("font_notes") or [], 1)
     page_lists = ("densest_slides", "smallest_slides")
@@ -405,7 +434,7 @@ def _json_receipt(summary: dict) -> str:
     if over_budget() and warnings:
         checker.pop("warning_summary")
         output = encode()
-    for key in ("contact_sheet", "postflight", "draft_pptx", "publish_command"):
+    for key in ("contact_sheet", "postflight", "draft_pptx"):
         if summary.get(key) and over_budget():
             summary[key] = None
             output = encode()
@@ -419,7 +448,42 @@ def _json_receipt(summary: dict) -> str:
         if checker.get("fix_hint"):
             checker["fix_hint"] = _truncate_text(checker["fix_hint"], 64)
         output = encode()
+    # Keep the command intact even when an optional nested report is unbounded.
+    if over_budget():
+        summary = {key: summary[key] for key in (
+            "status", "failed_step", "error", "slide_count", "publish_command", "truncated",
+            "preview_status", "preview_backend", "preview_rasterizer", "odp_status",
+        ) if key in summary}
+        if delivery:
+            summary["delivery"] = {key: delivery[key] for key in (
+                "status", "blockers", "warnings", "fonts", "pdf_checked", "odp_checked",
+            ) if key in delivery}
+        output = encode()
+    if over_budget() and "delivery" in summary:
+        summary["delivery"].pop("fonts", None)
+        output = encode()
+    if over_budget():
+        summary["publish_command"] = None
+        output = encode()
+    if over_budget():
+        return json.dumps({"status": "passed" if summary.get("status") == "passed" else "failed", "truncated": True})
     return output
+
+
+def _recall_preview_count(project: Path) -> int:
+    """Count named composition previews without requiring an accessible analysis directory."""
+    count = 0
+    try:
+        for path in (project / "analysis").glob("*"):
+            if path.suffix.lower() not in {".png", ".svg"}:
+                continue
+            stem = path.stem.lower().replace("-", "_")
+            preview = "recall" in stem or stem.startswith(("composition_preview", "composition_options"))
+            if preview and path.is_file():
+                count += 1
+    except OSError:
+        return 0
+    return count
 
 
 def _check(project: Path, summary: dict, mode_flags: tuple[str, ...]) -> None:
@@ -438,6 +502,17 @@ def _check(project: Path, summary: dict, mode_flags: tuple[str, ...]) -> None:
     report = json.loads(path.read_text(encoding="utf-8"))
     counts = report["summary"]
     carriers = report["carrier_receipt"]
+    studies = carriers.get("studies") or {}
+    pages = studies.get("pages", 0)
+    previews = _recall_preview_count(project)
+    if pages or previews:
+        summary["studies"] = {
+            "pages": pages, "handles": studies.get("handles", []), "recall_previews": previews,
+        }
+        if previews and not pages:
+            summary["studies"]["advisory"] = (
+                "Recall previews exist with no declared studies. Check rejections for content or fidelity reasons."
+            )
     totals = {**carriers["totals"], **carriers.get("native_objects", {})}
     typo = report.get("typography") or {}
     summary["slide_count"] = counts["total"]
@@ -534,29 +609,84 @@ def _postflight(project: Path) -> tuple[dict, int | None, dict[str, int]]:
     }, notes_count, exported_native
 
 
-def _preview(draft: Path, skip: bool, summary: dict, *, check_motion: bool) -> list[str]:
+def _preview(
+    draft: Path, skip: bool, summary: dict, *, check_motion: bool, requested: str = "auto", required: bool = False,
+) -> list[str]:
+    """Pin the renderer in the child and pass only its current artifacts to delivery."""
+    summary["odp_status"] = "not_run" if check_motion else "not_requested"
     if skip:
         summary["preview_status"] = "skipped"
         return []
-    import pptx_preview
-
-    if not pptx_preview._find_soffice():
-        summary["preview_status"] = "skipped_no_libreoffice"
+    plan = renderers.select_preview_backend(renderers.probe_preview_capabilities(), requested)
+    summary["preview_backend"] = plan.backend
+    if not plan.backend:
+        if required:
+            raise RuntimeError(plan.reason)
+        summary.update(preview_status="skipped_no_renderer", preview_reason=plan.reason)
         return []
-    options = ["--odp"] if check_motion else []
+    options = ["--backend", plan.backend]
+    if check_motion and plan.supports_impress_odp:
+        options.append("--odp")
+    elif check_motion:
+        summary["odp_status"] = "skipped_backend_unsupported"
     preview = _run("pptx_preview.py", draft, *options, "--json", receipt=True, summary=summary)
     if preview.get("status") == "failed":
+        if requested == "auto" and not required and preview.get("error_code") == "powerpoint_busy":
+            summary.update(preview_status="skipped_renderer_busy", preview_reason=preview["error"])
+            return []
         raise RuntimeError(preview.get("error") or "Preview failed")
-    formats = ("pdf", "odp") if check_motion else ("pdf",)
+    if preview["backend"] != plan.backend or preview["status"] != "passed":
+        raise RuntimeError("Preview receipt does not match the selected backend.")
+    formats = ("pdf", "odp") if "--odp" in options else ("pdf",)
     for key in (*formats, "contact_sheet"):
         if not Path(preview[key]).is_file():
             raise RuntimeError(f"Missing preview output {preview[key]}")
     summary["preview_status"] = "passed"
+    summary["preview_rasterizer"] = preview["rasterizer"]
     summary["contact_sheet"] = preview["contact_sheet"]
-    if preview.get("chartex_slides"):
-        for key in ("chartex_slides", "chartex_svg_previews", "chartex_preview_note"):
+    for key in ("chartex_slides", "chartex_svg_previews", "chartex_preview_note"):
+        if key in preview:
             summary[key] = preview[key]
-    return [arg for key in formats for arg in (f"--{key}", preview[key])]
+    artifacts = [arg for key in formats for arg in (f"--{key}", preview[key])]
+    return ["--pdf-page-scope", preview["page_scope"], *artifacts]
+
+
+def _delivery_fonts(path: Path, result: dict, summary: dict) -> dict:
+    """Combine the receipt's export settings with the checker's per-slot diagnostics."""
+    try:
+        receipt = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        receipt = {}  # A failed check may only have stdout diagnostics.
+    mode = receipt.get("font_embed") or result.get("font_embed", "subset")
+    embedded = result.get("embedded_fonts") or receipt.get("embedded_fonts") or {}
+    warnings = list(receipt.get("font_warnings") or result.get("font_warnings") or [])
+    gaps = []
+    for item in result.get("issues", []):
+        code = item["code"]
+        if code in ("font_glyph_coverage", "embedded_font_missing_glyph"):
+            gaps.append(item)
+        elif code.startswith("font_"):
+            warnings.append(", ".join(item.get("faces", [])) or item["message"])
+    if not (embedded.get("part_count") or mode != "subset" or warnings or gaps):
+        return {}
+    fonts = {
+        "mode": mode, "families": len(embedded.get("families", [])),
+        "parts": embedded.get("part_count", 0), "kb": round(embedded.get("bytes", 0) / 1024),
+    }
+    if warnings:
+        fonts["warnings"] = len(warnings)
+    if gaps:
+        fonts["missing_glyphs"] = sum(item["count"] for item in gaps)
+        first = gaps[0]
+        pages = ",".join(map(str, _take(first["pages"], 3, summary)))
+        if len(first["pages"]) > 3:
+            pages += "…"
+        sample = f"p{pages} {first['family']} ({first['slot']}): {first['sample']}"
+    elif warnings:
+        sample = warnings[0].removeprefix("font_embedding=")
+    if gaps or warnings:
+        fonts["sample"] = _truncate_text(" ".join(sample.split()), 96, summary)
+    return fonts
 
 
 def _delivery(draft: Path, renders: list[str], summary: dict) -> None:
@@ -578,12 +708,18 @@ def _delivery(draft: Path, renders: list[str], summary: dict) -> None:
                 print(f"Warning: could not remove {odp}: {exc}", file=sys.stderr)
     summary["delivery"] = {
         "status": result["status"], "blockers": result["blocking_count"], "warnings": result["warning_count"],
+        "pdf_checked": result.get("pdf_checked", False), "odp_checked": result.get("odp_checked", False),
     }
+    if "--odp" in renders and result.get("odp_checked"):
+        summary["odp_status"] = "checked"
+    if fonts := _delivery_fonts(path, result, summary):
+        summary["delivery"]["fonts"] = fonts
     reconciliation = result.get("source_reconciliation")
     if reconciliation and reconciliation["status"] != "skipped":
         summary["delivery"]["source_reconciliation"] = reconciliation
     wraps = [
-        {"rule": item["code"], "page": item["page"], "sample": _truncate_text(" / ".join(item["samples"]), 48, summary)}
+        {"rule": item["code"], "page": item.get("slide_index", item["page"]),
+         "sample": _truncate_text(" / ".join(item["samples"]), 48, summary)}
         for item in result.get("issues", [])
         if item.get("code") in {"pdf_cjk_orphan_wrap", "pdf_figure_wrap"}
     ]
@@ -672,12 +808,6 @@ def _verify(args: argparse.Namespace) -> dict:
         slides = discover_slide_svgs(project / "svg_output")
         summary["slide_count"] = len(slides)
         scripts, effects = _scan_slides(slides, skip_expand=args.skip_expand)
-        if effects:
-            summary["unpreviewed_effects"] = {
-                "pages": effects,
-                "note": "LibreOffice may omit native PowerPoint effects, "
-                        "so do not remove them solely because the preview looks flat.",
-            }
         for script in scripts:
             _run(f"{script}.py", "expand", project, summary=summary)
             summary["expanded"].append(script)
@@ -765,7 +895,13 @@ def _verify(args: argparse.Namespace) -> dict:
             args.transition != "none" or args.animation not in (None, "none")
             or summary["animations"] == "passed" or args.inherit_motion_from is not None
         )
-        renders = _preview(draft, args.skip_preview, summary, check_motion=check_motion)
+        renders = _preview(draft, args.skip_preview, summary, check_motion=check_motion,
+                           requested=args.preview_backend, required=args.require_preview)
+        if effects and summary.get("preview_backend") != "powerpoint":
+            summary["unpreviewed_effects"] = {
+                "pages": effects,
+                "note": "LibreOffice may omit native PowerPoint effects. Check them in PowerPoint before editing.",
+            }
         step = "delivery"
         _delivery(draft, renders, summary)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError) as exc:
@@ -780,28 +916,46 @@ def _verify(args: argparse.Namespace) -> dict:
             summary["preview_status"] = "failed"
     else:
         summary["status"] = "passed"
-        summary["publish_command"] = script_command("svg_to_pptx.py", project.as_posix(), "--publish-draft")
+        font_flags = ("--font-embed", args.font_embed) if args.font_embed not in (None, "subset") else ()
+        summary["publish_command"] = script_command(
+            "svg_to_pptx.py", project.as_posix(), "--publish-draft", *font_flags,
+        )
     return summary
 
 
 def run(args: argparse.Namespace) -> int:
     """Print one bounded receipt and leave publication to the caller."""
+    if args.skip_preview and args.preview_backend != "auto":
+        print("--skip-preview conflicts with an explicit --preview-backend.", file=sys.stderr)
+        return 2
     summary = _verify(args)
     if args.json:
         print(_json_receipt(summary))
     else:
         for key, value in summary.items():
             if value is not None:
-                if key == "chartex_slides":
+                if key == "chartex_slides" and "chartex_preview_note" in summary:
                     print(f"Slides {value}: {summary['chartex_preview_note']}")
                     continue
                 if key in {"chartex_svg_previews", "chartex_preview_note"}:
                     continue
+                if key == "delivery" and "fonts" in value:
+                    value = value.copy()
+                    fonts = value.pop("fonts")
+                    print("[FONTS] " + " ".join(f"{name}={item}" for name, item in fonts.items()))
                 if key == "postflight":
                     print(f"[POSTFLIGHT] status={value['status']} quality_gate={value['quality_gate']} "
                           f"slides={value['slides']} warning_categories={len(value['warning_categories'])}")
                     if value["warnings"]:
                         print("[POSTFLIGHT][WARNING] " + " | ".join(value["warnings"]))
+                    continue
+                if key == "studies":
+                    line = f"[STUDIES] pages={value['pages']} recall_previews={value['recall_previews']}"
+                    if value["handles"]:
+                        line += " handles=" + _truncate_text(", ".join(value["handles"]), 96)
+                    if value.get("advisory"):
+                        line += f" — {value['advisory']}"
+                    print(line)
                     continue
                 if key == "native_objects":
                     decl, exp = value["declared"], value["exported"]
